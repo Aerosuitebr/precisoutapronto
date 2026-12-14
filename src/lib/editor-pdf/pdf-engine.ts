@@ -81,7 +81,7 @@ export function sampleRasterTextStyle(
   image: HTMLImageElement,
   region: Pick<PageOverlay, 'x' | 'y' | 'w' | 'h'>,
   pageHeight: number
-): Pick<PageOverlay, 'coverFill' | 'color' | 'fontSize' | 'bold' | 'fontId' | 'y'> {
+): Pick<PageOverlay, 'coverFill' | 'color' | 'fontSize' | 'bold' | 'italic' | 'fontId' | 'y'> {
   const canvas = document.createElement('canvas');
   canvas.width = image.naturalWidth;
   canvas.height = image.naturalHeight;
@@ -159,6 +159,7 @@ export function sampleRasterTextStyle(
     coverFill,
     fontSize,
     fontId: matchedFont?.fontId,
+    italic: matchedFont?.italic,
     bold: matchedFont?.bold ?? (glyphHeight >= 8 && Math.min(horizontal, vertical) / glyphHeight >= 0.20),
     y: Math.max(0, ((top + firstRow) / height) * 100 - (fontSize / pageHeight) * 20)
   };
@@ -311,7 +312,7 @@ function sampleOverlayTextInk(
   return dominantInk(pixels, hexToRgb(coverFill || '#ffffff'))?.color;
 }
 
-function measureTextWidthPx(text: string, fontSizePx: number, bold: boolean, fontFamily?: string) {
+function measureTextWidthPx(text: string, fontSizePx: number, bold: boolean, fontFamily?: string, italic = false) {
   if (typeof document === 'undefined') {
     return Math.max(text.length, 1) * fontSizePx * 0.52;
   }
@@ -319,7 +320,7 @@ function measureTextWidthPx(text: string, fontSizePx: number, bold: boolean, fon
   const ctx = canvas.getContext('2d');
   if (!ctx) return Math.max(text.length, 1) * fontSizePx * 0.52;
   const family = fontFamily || 'Arial, Helvetica, sans-serif';
-  ctx.font = `${bold ? 700 : 400} ${Math.max(1, fontSizePx)}px ${family}`;
+  ctx.font = `${italic ? "italic " : ""}${bold ? 700 : 400} ${Math.max(1, fontSizePx)}px ${family}`;
   return ctx.measureText(text || ' ').width;
 }
 
@@ -421,7 +422,8 @@ export async function extractPageTextOverlays(
     { fontFamily?: string; ascent?: number; descent?: number }
   >;
 
-  const originalFontNames = new Map<string, string>();
+  type PdfFont = { name?: string; bold?: boolean; black?: boolean; italic?: boolean };
+  const pdfFonts = new Map<string, PdfFont>();
   for (const fontKey of Object.keys(styles)) {
     try {
       const objs = page.commonObjs as {
@@ -429,8 +431,8 @@ export async function extractPageTextOverlays(
         get: (id: string) => unknown;
       };
       if (typeof objs.has === 'function' && !objs.has(fontKey)) continue;
-      const obj = objs.get(fontKey) as { name?: string } | undefined;
-      if (obj?.name) originalFontNames.set(fontKey, obj.name);
+      const obj = objs.get(fontKey) as PdfFont | undefined;
+      if (obj) pdfFonts.set(fontKey, obj);
     } catch {
       // ignore
     }
@@ -470,13 +472,10 @@ export async function extractPageTextOverlays(
       typeof style?.descent === 'number' ? Math.abs(style.descent) : 0.2;
     const emBox = Math.min(1.35, Math.max(0.9, ascent + descentAbs));
 
-    const pdfNameHints = [
-      originalFontNames.get(item.fontName || '') || '',
-      style?.fontFamily || '',
-      item.fontName || ''
-    ].filter(Boolean);
-    const pdfFontName = pdfNameHints[0] || item.fontName || '';
-    const bold = pdfNameHints.some((name) => isBoldPdfFont(name));
+    const font = pdfFonts.get(item.fontName || '');
+    const pdfFontName = font?.name || style?.fontFamily || '';
+    const bold = Boolean(font?.bold || font?.black || isBoldPdfFont(pdfFontName));
+    const italic = Boolean(font?.italic || /italic|oblique|kursiv|(?:^|[-_, ])(?:it|bi|bdit|obl)(?:mt)?$/i.test(pdfFontName));
     const reportedFont = resolveFontFromPdfName(pdfFontName);
     const resolved = reportedFont.matched ? reportedFont : resolveFontFromPdfName(style?.fontFamily);
     const generic = resolved.option.standard === 'TimesRoman' ? 'serif'
@@ -485,13 +484,8 @@ export async function extractPageTextOverlays(
 
     const viewportScaleX = Math.hypot(viewport.transform[0], viewport.transform[1]) || 1;
     const reportedWidth = Math.max(0, (item.width || 0) * viewportScaleX);
-    const measuredWidth = measureTextWidthPx(visible, fontHeight, bold, measureFamily);
-    let width = reportedWidth > 0 ? reportedWidth : measuredWidth;
-    if (reportedWidth > 0 && measuredWidth > 0) {
-      if (reportedWidth > measuredWidth * 1.12) width = measuredWidth * 1.04;
-      else if (reportedWidth < measuredWidth * 0.75) width = measuredWidth;
-      else width = Math.min(reportedWidth, measuredWidth * 1.06);
-    }
+    // A largura do PDF preserva os limites entre trechos com estilos diferentes.
+    const width = reportedWidth || measureTextWidthPx(visible, fontHeight, bold, measureFamily, italic);
 
     const fontSize = fontHeight;
     // Caixa precisa caber o fontSize CSS (antes era 0.86 e cortava a digitação).
@@ -526,6 +520,7 @@ export async function extractPageTextOverlays(
       fontSize,
       color: '#0f172a',
       bold,
+      italic,
       pdfFontName,
       fontLabel: reportedFont.displayName,
       fontId: resolved.option.id,
@@ -1123,7 +1118,7 @@ async function drawOverlays(
 
       const option = getFontOptionById(overlay.fontId || 'inter');
       const weightKey = overlay.bold ? '700' : '400';
-      const customKey = `${option.id}-${weightKey}`;
+      const customKey = `${option.id}-${weightKey}-${Boolean(overlay.italic)}`;
       let font = fonts.custom.get(customKey);
       if (!font) {
         if (option.standard === 'TimesRoman') {
@@ -1172,23 +1167,33 @@ async function buildFontKit(outDoc: PDFDocument, overlays: PageOverlay[]) {
     custom: new Map<string, PDFFont>()
   };
 
-  const needed = new Map<string, { optionId: string; bold: boolean }>();
+  const needed = new Map<string, { optionId: string; bold: boolean; italic: boolean }>();
   for (const o of overlays) {
     if (o.kind !== 'text' || isFromPdfPristine(o) || !o.text?.trim()) continue;
     const option = getFontOptionById(o.fontId || 'inter');
     const bold = Boolean(o.bold);
-    needed.set(`${option.id}-${bold ? '700' : '400'}`, { optionId: option.id, bold });
+    const italic = Boolean(o.italic);
+    needed.set(`${option.id}-${bold ? '700' : '400'}-${italic}`, { optionId: option.id, bold, italic });
   }
 
   for (const [key, meta] of needed) {
     const option = getFontOptionById(meta.optionId);
-    const buf = await fetchFontTtf(option, meta.bold ? 700 : 400);
-    if (!buf) continue;
-    try {
-      const embedded = await outDoc.embedFont(buf, { subset: true });
-      fonts.custom.set(key, embedded);
-    } catch {
-      // fallback StandardFonts
+    const buf = await fetchFontTtf(option, meta.bold ? 700 : 400, meta.italic);
+    if (buf) {
+      try {
+        fonts.custom.set(key, await outDoc.embedFont(buf, { subset: true }));
+        continue;
+      } catch {
+        // Usa uma variante nativa se a fonte externa for incompatível.
+      }
+    }
+    if (meta.italic) {
+      const variants = {
+        Helvetica: meta.bold ? StandardFonts.HelveticaBoldOblique : StandardFonts.HelveticaOblique,
+        Courier: meta.bold ? StandardFonts.CourierBoldOblique : StandardFonts.CourierOblique,
+        TimesRoman: meta.bold ? StandardFonts.TimesRomanBoldItalic : StandardFonts.TimesRomanItalic
+      };
+      fonts.custom.set(key, await outDoc.embedFont(variants[option.standard]));
     }
   }
 

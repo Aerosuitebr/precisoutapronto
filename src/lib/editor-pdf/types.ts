@@ -26,6 +26,7 @@ export interface PageOverlay {
   color?: string;
   align?: 'left' | 'center' | 'right';
   bold?: boolean;
+  italic?: boolean;
   /** Nome da fonte no PDF (cru). */
   pdfFontName?: string;
   /** Nome amigável detectado / escolhido. */

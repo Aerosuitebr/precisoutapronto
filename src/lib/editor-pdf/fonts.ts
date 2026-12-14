@@ -260,15 +260,17 @@ export function ensureFontCssLoaded(option: EditorFontOption) {
 /** Busca a fonte via Fontsource CDN para embutir no PDF com fontkit. */
 export async function fetchFontTtf(
   option: EditorFontOption,
-  weight: 400 | 700 = 400
+  weight: 400 | 700 = 400,
+  italic = false
 ): Promise<ArrayBuffer | null> {
-  const cacheKey = `${option.fontsourceId}-${weight}`;
+  const variant = italic ? 'italic' : 'normal';
+  const cacheKey = `${variant}-${option.fontsourceId}-${weight}`;
   const cached = ttfCache.get(cacheKey);
   if (cached) return cached;
 
   const urls = [
-    `https://cdn.jsdelivr.net/npm/@fontsource/${option.fontsourceId}@5/files/${option.fontsourceId}-latin-${weight}-normal.woff`,
-    `https://unpkg.com/@fontsource/${option.fontsourceId}@5/files/${option.fontsourceId}-latin-${weight}-normal.woff`
+    `https://cdn.jsdelivr.net/npm/@fontsource/${option.fontsourceId}@5/files/${option.fontsourceId}-latin-${weight}-${variant}.woff`,
+    `https://unpkg.com/@fontsource/${option.fontsourceId}@5/files/${option.fontsourceId}-latin-${weight}-${variant}.woff`
   ];
 
   for (const url of urls) {
@@ -298,8 +300,8 @@ export function isBoldPdfFont(pdfFontName?: string | null) {
     /bold|black|heavy|semibold|semi bold|demibold|demi bold|extrabold|extra bold|ultrabold|fett|boldmt|psbold|strong/.test(
       n
     ) ||
-    /(?:^|[^a-z])(bd|blk|hv)(?:[^a-z]|$)/.test(n) ||
-    /(?:^|[^0-9])(7\d{2}|8\d{2}|9\d{2})(?:[^0-9]|$)/.test(n) ||
+    /(?:^|[^a-z])(bd|blk|hv|bi|bdit)(?:[^a-z]|$)/.test(n) ||
+    /(?:^|[^0-9])(6\d{2}|7\d{2}|8\d{2}|9\d{2})(?:[^0-9]|$)/.test(n) ||
     /(?:^|[^a-z])w[789](?:[^a-z]|$)/.test(n)
   );
 }

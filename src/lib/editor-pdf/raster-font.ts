@@ -5,7 +5,7 @@ const SAMPLE_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv
 const FONT_IDS = ['arial', 'times-new-roman', 'courier-new'];
 
 type Glyph = { aspect: number; cells: Float32Array };
-type FontSample = { fontId: string; bold: boolean; glyphs: Glyph[] };
+type FontSample = { fontId: string; bold: boolean; italic: boolean; glyphs: Glyph[] };
 let fontSamples: FontSample[] | undefined;
 
 function describeGlyph(
@@ -38,10 +38,10 @@ function loadFontSamples(): FontSample[] {
   canvas.width = canvas.height = 80;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return [];
-  fontSamples = FONT_IDS.flatMap((fontId) => [false, true].map((bold) => {
+  fontSamples = FONT_IDS.flatMap((fontId) => [false, true].flatMap((bold) => [false, true].map((italic) => {
     const font = getFontOptionById(fontId);
     const generic = font.standard === 'Courier' ? 'monospace' : font.standard === 'TimesRoman' ? 'serif' : 'sans-serif';
-    ctx.font = `${bold ? 700 : 400} 60px "${font.family}", ${generic}`;
+    ctx.font = `${italic ? "italic " : ""}${bold ? 700 : 400} 60px "${font.family}", ${generic}`;
     const glyphs = [...SAMPLE_CHARS].map((character) => {
       const metrics = ctx.measureText(character);
       const width = Math.ceil(metrics.actualBoundingBoxLeft + metrics.actualBoundingBoxRight);
@@ -52,8 +52,8 @@ function loadFontSamples(): FontSample[] {
       const ink = Uint8Array.from({ length: width * height }, (_, i) => Number(rgba[i * 4 + 3] >= 128));
       return describeGlyph(ink, width, 0, 0, width, height);
     });
-    return { fontId, bold, glyphs };
-  }));
+    return { fontId, bold, italic, glyphs };
+  })));
   return fontSamples;
 }
 
@@ -85,7 +85,7 @@ export function matchRasterFont(ink: Uint8Array, width: number, height: number, 
   }
   if (glyphs.length < 3) return null;
 
-  const scores = loadFontSamples().map(({ fontId, bold, glyphs: samples }) => {
+  const scores = loadFontSamples().map(({ fontId, bold, italic, glyphs: samples }) => {
     const distances = glyphs.map((glyph) => Math.min(...samples.map((sample) => {
       const aspect = Math.abs(Math.log(glyph.aspect / sample.aspect)) * 0.16;
       let shape = 0;
@@ -97,7 +97,7 @@ export function matchRasterFont(ink: Uint8Array, width: number, height: number, 
     // Tolera glifos colados ou parcialmente selecionados.
     distances.sort((a, b) => a - b);
     const reliable = distances.slice(0, Math.ceil(distances.length * 0.8));
-    return { fontId, bold, distance: reliable.reduce((sum, value) => sum + value, 0) / reliable.length };
+    return { fontId, bold, italic, distance: reliable.reduce((sum, value) => sum + value, 0) / reliable.length };
   });
   scores.sort((a, b) => a.distance - b.distance);
   const best = scores[0];

@@ -2,6 +2,31 @@ import { expect, test } from '@playwright/test';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
 
+test('selection follows PDF font and style changes', async ({ page }) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage();
+  const samples = [
+    [StandardFonts.TimesRomanBoldItalic, 'times-new-roman', true, true],
+    [StandardFonts.Helvetica, 'arial', false, false],
+    [StandardFonts.CourierOblique, 'courier-new', false, true],
+    [StandardFonts.HelveticaBold, 'arial', true, false]
+  ] as const;
+  for (const [i, [name]] of samples.entries()) {
+    sheet.drawText(name, { x: 40, y: 760 - i * 50, size: 18, font: await doc.embedFont(name) });
+  }
+  await page.goto('/ferramentas/editor-pdf');
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'styles.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save())
+  });
+  await page.getByRole('button', { name: 'Editar conteúdo da página' }).click();
+  for (const [name, family, bold, italic] of samples) {
+    await page.getByLabel(name, { exact: true }).click();
+    await expect(page.getByRole('combobox', { name: 'Fonte do bloco' })).toHaveValue(family);
+    await expect(page.getByRole('checkbox', { name: 'Negrito' })).toBeChecked({ checked: bold });
+    await expect(page.getByRole('checkbox', { name: 'Itálico' })).toBeChecked({ checked: italic });
+  }
+});
+
 for (const sample of [
   { family: 'Arial', fontId: 'arial', bold: false, foreground: '#ac2830', background: '#e2eee2' },
   { family: 'Times New Roman', fontId: 'times-new-roman', bold: true, foreground: '#727f98', background: '#394760' }

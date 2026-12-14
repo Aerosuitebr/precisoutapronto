@@ -866,7 +866,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
     const ctx = canvas.getContext('2d');
     let measured = Math.max((text || ' ').length, 1) * sizePx * 0.52;
     if (ctx) {
-      ctx.font = `${overlay.bold ? 700 : 400} ${sizePx}px ${family}`;
+      ctx.font = `${overlay.italic ? "italic " : ""}${overlay.bold ? 700 : 400} ${sizePx}px ${family}`;
       measured = Math.max(...(text || ' ').split('\n').map((line) => ctx.measureText(line || ' ').width));
     }
     const boardWidth = boardHeight * aspect;
@@ -1303,6 +1303,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                             color: overlay.color || '#0f172a',
                             fontSize: `${typePx}px`,
                             fontFamily: cssFontFamily(overlay),
+                            fontStyle: overlay.italic ? 'italic' : 'normal',
                             fontWeight: overlay.bold ? 700 : 400,
                             fontSynthesis: 'none',
                             letterSpacing: 'normal',
@@ -1322,6 +1323,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                             color: overlay.color || '#0f172a',
                             fontSize: `${typePx}px`,
                             fontFamily: cssFontFamily(overlay),
+                            fontStyle: overlay.italic ? 'italic' : 'normal',
                             fontWeight: overlay.bold ? 700 : 400,
                             fontSynthesis: 'none',
                             letterSpacing: 'normal',
@@ -1587,14 +1589,14 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
               ) : (
                 <div className="space-y-2">
                   <div className="rounded-xl border border-sky-100 bg-sky-50/80 px-3 py-2 text-xs leading-5 text-slate-700">
-                    <p className="font-bold text-sky-900">Fonte atual</p>
+                    <p className="font-bold text-sky-900">Fonte de edição</p>
                     <p className="mt-0.5 font-semibold text-slate-900">
                       {getFontOptionById(selected.fontId || 'inter').family}
                     </p>
                     {selected.pdfFontName ? (
                       <p className="mt-1 break-all text-[0.65rem] text-slate-500">
-                        PDF: {selected.fontLabel || resolveFontFromPdfName(selected.pdfFontName).displayName}
-                        {selected.pdfFontName !== selected.fontLabel
+                        PDF: {resolveFontFromPdfName(selected.pdfFontName).displayName}
+                        {selected.pdfFontName !== resolveFontFromPdfName(selected.pdfFontName).displayName
                           ? ` (${selected.pdfFontName})`
                           : ''}
                       </p>
@@ -1697,6 +1699,21 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                       className="h-4 w-4 rounded border-slate-300 text-sky-600"
                     />
                     Negrito
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selected.italic)}
+                      onChange={(e) => {
+                        const italic = e.target.checked;
+                        updateOverlay(selected.id, {
+                          italic,
+                          w: fitOverlayWidthToText({ ...selected, italic }, selected.text || '')
+                        });
+                      }}
+                      className="h-4 w-4 rounded border-slate-300 text-sky-600"
+                    />
+                    Itálico
                   </label>
                   <Button
                     variant="danger"
