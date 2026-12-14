@@ -92,16 +92,21 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState(page.thumbnail);
+  const [zoomPreview, setZoomPreview] = useState<string>();
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [loadingText, setLoadingText] = useState(false);
   const [boardHeight, setBoardHeight] = useState(800);
   const [zoom, setZoom] = useState(100);
+  const measureContext = useRef<CanvasRenderingContext2D | null>(null);
   const [fontStatus, setFontStatus] = useState('');
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState('');
   const [imports, setImports] = useState(() => page.importedFonts || new Map<string, import('@/lib/editor-pdf/fonts').ImportedFont>());
-  useEffect(() => {
+  const [, refreshMetrics] = useState(0);
+  useLayoutEffect(() => {
     imports.forEach(({ face }) => document.fonts.add(face));
+    // Recalcula a linha de base e a largura só depois de registrar a fonte no navegador.
+    refreshMetrics(n => n + 1);
     return () => imports.forEach(({ face }) => document.fonts.delete(face));
   }, [imports]);
   const [fontSizeInput, setFontSizeInput] = useState<{ id: string; value: string } | null>(null);
@@ -239,6 +244,28 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- boot once per page open
   }, [page.id, page.textLayerReady, source]);
+
+  // A prévia original continua disponível para análise. Ampliar não recria os blocos.
+  const previewEdge = zoom <= 100 ? 1400 : zoom <= 200 ? 2400 : 4096;
+  useEffect(() => {
+    if (!source || page.isBlank || previewEdge === 1400) {
+      setZoomPreview(undefined);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const url = await renderPagePreview(source, page.sourcePageIndex, page.rotation, previewEdge);
+        if (!cancelled) setZoomPreview(url);
+      } catch {
+        // Mantém a prévia anterior se o navegador não conseguir ampliar a página.
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [source, page.isBlank, page.sourcePageIndex, page.rotation, previewEdge]);
 
   useEffect(() => {
     const el = boardRef.current;
@@ -890,6 +917,25 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
     }`;
   }
 
+
+  function textPosition(overlay: PageOverlay, px: number) {
+    if (overlay.baselineOffset == null || typeof document === 'undefined') return {};
+    const ctx = measureContext.current ??= document.createElement('canvas').getContext('2d');
+    if (!ctx) return {};
+    ctx.font = `${overlay.italic ? 'italic ' : ''}${overlay.bold ? 700 : 400} ${px}px ${cssFontFamily(overlay)}`;
+    const metrics = ctx.measureText('Hg');
+    const lineHeight = px * 1.05;
+    const baseline = (lineHeight + (metrics.fontBoundingBoxAscent ?? px * 0.9) -
+      (metrics.fontBoundingBoxDescent ?? px * 0.2)) / 2;
+    const scale = boardHeight / size.height;
+    return {
+      lineHeight: lineHeight + 'px',
+      paddingInline: 0,
+      transform: `translate(${(overlay.textInset ?? 0) * scale}px, ${overlay.baselineOffset * scale - baseline}px)`,
+      filter: overlay.scanBlur ? `blur(${overlay.scanBlur * scale}px)` : undefined
+    };
+  }
+
   function fitOverlayWidthToText(overlay: PageOverlay, text: string) {
     const family = cssFontFamily(overlay);
     const sizePx = fontPx(overlay);
@@ -1125,7 +1171,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 ref={previewRef}
-                src={previewUrl}
+                src={zoomPreview || previewUrl}
                 alt=""
                 className="pointer-events-none absolute inset-0 h-full w-full object-fill"
               />
@@ -1221,6 +1267,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                     ? overlay.y + overlay.h / 2 - boxH / 2
                     : overlay.y;
                 const typePx = overlay.kind === 'text' ? fontPx(overlay) : 0;
+                const position = typePx && (!pristine || isEditing) ? textPosition(overlay, typePx) : {};
 
                 return (
                   <div
@@ -1353,6 +1400,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                             textAlign: overlay.align || 'left',
                             lineHeight: `${Math.ceil(typePx * 1.15)}px`,
                             caretColor: overlay.color || '#0f172a',
+                            ...position,
                             backgroundColor: overlay.coverBackground || overlay.fromPdf
                               ? overlay.coverFill || '#ffffff'
                               : 'transparent'
@@ -1361,7 +1409,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                         />
                       ) : (
                         <div
-                          className="flex h-full w-full items-center overflow-hidden whitespace-pre px-0.5 py-0"
+                          className="block h-full w-full overflow-hidden whitespace-pre px-0.5 py-0"
                           style={{
                             color: overlay.color || '#0f172a',
                             fontSize: `${typePx}px`,
@@ -1372,6 +1420,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                             letterSpacing: 'normal',
                             textAlign: overlay.align || 'left',
                             lineHeight: `${Math.ceil(typePx * 1.1)}px`,
+                            ...position,
                             backgroundColor: overlay.coverBackground || overlay.fromPdf
                               ? overlay.coverFill || '#ffffff'
                               : 'transparent'
@@ -1738,6 +1787,14 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                       />
                     </div>
                   </FormField>
+                  {(selected.scanBlur != null || imported) && (
+                    <FormField label={`Suavização da digitalização (${(selected.scanBlur ?? 0).toFixed(1)} pt)`} htmlFor="ov-softness">
+                      <input id="ov-softness" type="range" min="0" max="1.5" step="0.1"
+                        className="w-full" value={selected.scanBlur ?? 0}
+                        onChange={e => updateOverlay(selected.id, { scanBlur: Number(e.target.value) })} />
+                      <p className="text-xs text-slate-600">Use zero para manter o texto vetorial.</p>
+                    </FormField>
+                  )}
                   {selected.coverX != null ? (
                     <FormField label="Cor do fundo" htmlFor="ov-background">
                       <div className="flex items-center gap-2">

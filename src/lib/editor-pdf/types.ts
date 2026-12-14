@@ -23,6 +23,10 @@ export interface PageOverlay {
   /** Texto original extraído do PDF (para saber se mudou). */
   originalText?: string;
   fontSize?: number;
+  /** Deslocamentos em pontos a partir do canto da caixa. */
+  baselineOffset?: number;
+  textInset?: number;
+  scanBlur?: number;
   color?: string;
   align?: 'left' | 'center' | 'right';
   bold?: boolean;

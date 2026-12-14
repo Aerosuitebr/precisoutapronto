@@ -48,11 +48,21 @@ for (const { family, bold, path } of [
     await expect(checkbox).toBeChecked({ checked: bold });
     const field = page.getByRole('textbox', { name: 'Editar texto', exact: true });
     await field.fill('Edição São João 123');
+    const board = page.getByRole('application', { name: 'Área de edição da página' });
+    const previewWidth = () => board.locator('img').first().evaluate((img: HTMLImageElement) => img.naturalWidth);
+    const initialWidth = await previewWidth();
+    await expect(page.getByRole('slider', { name: /Suavização da digitalização/ })).toHaveValue('0');
     await expect(field).toHaveCSS('font-family', /PDFLocal-/);
     await expect(field).toHaveCSS('font-weight', weight);
     expect(await page.evaluate(w => Array.from(document.fonts).some(face =>
       face.family.startsWith('PDFLocal-') && face.weight === w && face.status === 'loaded'
     ), weight)).toBe(true);
+    if (bold) {
+      await page.getByRole('button', { name: '800%', exact: true }).click();
+      await expect.poll(previewWidth).toBeGreaterThan(initialWidth * 2);
+      await page.getByRole('button', { name: '100%', exact: true }).click();
+      await page.getByRole('slider', { name: /Suavização da digitalização/ }).fill('0.3');
+    }
     await page.getByRole('button', { name: 'Salvar página' }).click();
     const pending = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Baixar PDF final' }).click();
@@ -98,10 +108,11 @@ test('selection follows PDF font and style changes', async ({ page }) => {
 });
 
 for (const sample of [
+  { family: 'Arial', fontId: 'arial', bold: true, foreground: '#111111', background: '#ffffff', date: true },
   { family: 'Arial', fontId: 'arial', bold: false, foreground: '#ac2830', background: '#e2eee2' },
   { family: 'Times New Roman', fontId: 'times-new-roman', bold: true, foreground: '#727f98', background: '#394760' }
 ]) {
-test(`replaces a scanned date and estimates the style of ${sample.family}`, async ({ page }) => {
+test(`replaces a scanned date and estimates the style of ${sample.family} ${sample.bold ? 'bold' : 'regular'}`, async ({ page }) => {
   const image = await page.evaluate(({ family, bold, foreground, background }) => {
     const canvas = document.createElement('canvas');
     canvas.width = 800;
@@ -112,6 +123,7 @@ test(`replaces a scanned date and estimates the style of ${sample.family}`, asyn
     ctx.fillStyle = foreground;
     ctx.font = `${bold ? 'bold ' : ''}28px "${family}"`;
     ctx.fillText('17/10/2028', 180, 150);
+    ctx.fillText('Data em', 55, 150);
     return canvas.toDataURL('image/png');
   }, sample);
   const doc = await PDFDocument.create();
@@ -154,6 +166,35 @@ test(`replaces a scanned date and estimates the style of ${sample.family}`, asyn
   ]) {
     expect(Math.max(...actual.map((channel, index) => Math.abs(channel - expected[index])))).toBeLessThanOrEqual(8);
   }
+  if ('date' in sample) {
+    await editor.fill('14/12/2026');
+    await page.getByRole('slider', { name: /Suavização da digitalização/ }).fill('0.5');
+    await page.getByRole('button', { name: 'Salvar página' }).click();
+    const pending = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Baixar PDF final' }).click();
+    const bytes = await readFile((await (await pending).path())!);
+    await page.reload();
+    await upload.setInputFiles({ name: 'date.pdf', mimeType: 'application/pdf', buffer: bytes });
+    await page.getByRole('button', { name: 'Editar conteúdo da página' }).click();
+    await expect(board.getByLabel('14/12/2026', { exact: true })).toBeVisible();
+    const bottoms = await board.locator('img').first().evaluate((img: HTMLImageElement) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 800;
+      canvas.height = 600;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(img, 0, 0, 800, 600);
+      return [50, 180].map(x => {
+        const pixels = ctx.getImageData(x, 120, 110, 50).data;
+        for (let i = pixels.length - 4; i >= 0; i -= 4) {
+          if (pixels[i] < 128) return Math.floor(i / 440) + 120;
+        }
+        return -1;
+      });
+    });
+    expect(bottoms[0]).toBeGreaterThan(145);
+    expect(Math.abs(bottoms[1] - bottoms[0])).toBeLessThanOrEqual(2);
+    return;
+  }
   await editor.fill('REVISADO');
   await editor.press('Escape');
   await page.getByRole('button', { name: 'Desfazer' }).click();
@@ -169,6 +210,9 @@ test(`replaces a scanned date and estimates the style of ${sample.family}`, asyn
   await fontSize.fill('14.5');
   await fontSize.press('Tab');
   await expect(fontSize).toHaveValue('14.5');
+  const softness = page.getByRole('slider', { name: /Suavização da digitalização/ });
+  await softness.fill(sample.bold ? '0.4' : '0');
+  if (sample.bold) await expect(replacement.getByText('REVISADO')).toHaveCSS('filter', /blur/);
 
   const position = () => replacement.evaluate((element) => {
     const { left, top } = element.getBoundingClientRect();

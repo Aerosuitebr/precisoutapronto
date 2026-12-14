@@ -82,12 +82,12 @@ export function sampleRasterTextStyle(
   image: HTMLImageElement,
   region: Pick<PageOverlay, 'x' | 'y' | 'w' | 'h'>,
   pageHeight: number
-): Pick<PageOverlay, 'coverFill' | 'color' | 'fontSize' | 'bold' | 'italic' | 'fontId' | 'y'> {
+): Pick<PageOverlay, 'coverFill' | 'color' | 'fontSize' | 'bold' | 'italic' | 'fontId' | 'y' | 'x' | 'baselineOffset' | 'scanBlur'> {
   const canvas = document.createElement('canvas');
   canvas.width = image.naturalWidth;
   canvas.height = image.naturalHeight;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  const fallback = { y: region.y, fontSize: Math.max(5, (region.h / 100) * pageHeight * 0.9) };
+  const fallback = { x: region.x, y: region.y, fontSize: Math.max(5, (region.h / 100) * pageHeight * 0.9) };
   if (!ctx || !canvas.width || !canvas.height) return fallback;
   ctx.drawImage(image, 0, 0);
   const { width, height } = canvas;
@@ -108,12 +108,17 @@ export function sampleRasterTextStyle(
   const db = foreground.b - background.b * 255;
   const ink = new Uint8Array(cropWidth * cropHeight);
   const rowInk = new Uint32Array(cropHeight);
+  const columnInk = new Uint32Array(cropWidth);
+  let softPixels = 0;
   for (let offset = 0; offset < pixels.length; offset += 4) {
     const r = pixels[offset] - background.r * 255;
     const g = pixels[offset + 1] - background.g * 255;
     const b = pixels[offset + 2] - background.b * 255;
     const opacity = (r * dr + g * dg + b * db) / (contrast * contrast);
-    if (opacity < 0.5 || Math.hypot(r - opacity * dr, g - opacity * dg, b - opacity * db) > 18) continue;
+    if (opacity < 0.15 || Math.hypot(r - opacity * dr, g - opacity * dg, b - opacity * db) > 18) continue;
+    if (opacity < 0.85) softPixels++;
+    if (opacity < 0.5) continue;
+    columnInk[(offset / 4) % cropWidth]++;
     ink[offset / 4] = 1;
     rowInk[Math.floor(offset / 4 / cropWidth)] += 1;
   }
@@ -125,7 +130,6 @@ export function sampleRasterTextStyle(
   let lastRow = cropHeight - 1;
   while (rowInk[lastRow] < peak * 0.18) lastRow -= 1;
   const glyphHeight = lastRow - firstRow + 1;
-  const fontSize = Math.max(5, (glyphHeight / height) * pageHeight / 0.73);
 
   // Mede a espessura dos traços nos dois eixos, ignorando trechos longos
   // como a barra inteira de um caractere.
@@ -155,14 +159,34 @@ export function sampleRasterTextStyle(
   const horizontal = strokeWidth(cropHeight, cropWidth, cropWidth, 1);
   const vertical = strokeWidth(cropWidth, cropHeight, 1, cropWidth);
   const matchedFont = matchRasterFont(ink, cropWidth, cropHeight, glyphHeight);
+  const bold = matchedFont?.bold ?? (glyphHeight >= 8 && Math.min(horizontal, vertical) / glyphHeight >= 0.20);
+  const fontId = matchedFont?.fontId || 'arial';
+  ctx.font = `${matchedFont?.italic ? 'italic ' : ''}${bold ? 700 : 400} 100px "${getFontOptionById(fontId).family}"`;
+  const metrics = ctx.measureText('0123456789');
+  const points = pageHeight / height;
+  const fontSize = Math.max(5, glyphHeight * points * 100 /
+    (metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent || 73));
+  const baseline = (top + lastRow + 1) * points - fontSize * metrics.actualBoundingBoxDescent / 100;
+  const y = Math.max(0, baseline - fontSize * 0.9);
+  const start = columnInk.findIndex(count => count >= Math.max(1, glyphHeight * 0.08));
+  // Estima a largura da transição de cor nas bordas descontando a antisserrilha normal.
+  let edges = 0;
+  for (let i = 0; i < ink.length; i++) {
+    if (i % cropWidth && ink[i] !== ink[i - 1]) edges++;
+    if (i >= cropWidth && ink[i] !== ink[i - cropWidth]) edges++;
+  }
+  const softness = edges ? Math.max(0, softPixels / edges - 0.85) * points / 2 : 0;
   return {
     color,
     coverFill,
     fontSize,
-    fontId: matchedFont?.fontId,
+    fontId,
     italic: matchedFont?.italic,
-    bold: matchedFont?.bold ?? (glyphHeight >= 8 && Math.min(horizontal, vertical) / glyphHeight >= 0.20),
-    y: Math.max(0, ((top + firstRow) / height) * 100 - (fontSize / pageHeight) * 20)
+    bold,
+    x: (left + Math.max(0, start)) * 100 / width,
+    y: y * 100 / pageHeight,
+    baselineOffset: baseline - y,
+    scanBlur: Math.min(1, Math.round(softness * 10) / 10)
   };
 }
 
@@ -384,7 +408,11 @@ export async function renderPagePreview(
   const doc = await pdfjs.getDocument({ data: source.bytes.slice(0) }).promise;
   const page = await doc.getPage(pageIndex + 1);
   const base = page.getViewport({ scale: 1, rotation: rotation });
-  const scale = Math.min(2.2, maxEdge / Math.max(base.width, base.height));
+  const scale = Math.min(
+    maxEdge <= 1400 ? 2.2 : 10,
+    maxEdge / Math.max(base.width, base.height),
+    Math.sqrt(10_000_000 / (base.width * base.height))
+  );
   const viewport = page.getViewport({ scale, rotation });
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(viewport.width);
@@ -518,6 +546,8 @@ export async function extractPageTextOverlays(
       ...coverFromBox(box),
       text: str,
       originalText: str,
+      baselineOffset: tx[5] - box.y * viewport.height / 100,
+      textInset: xPdf - box.x * viewport.width / 100,
       fontSize,
       color: '#0f172a',
       bold,
@@ -984,6 +1014,39 @@ function fitRect(
   };
 }
 
+// Apenas em digitalizações suavizadas. A camada de texto continua pesquisável.
+async function drawScannedLine(page: PDFPage, overlay: PageOverlay, line: string,
+  x: number, baseline: number, width: number, size: number, face?: FontFace) {
+  if (!overlay.scanBlur || !line.trim() || !width || typeof document === 'undefined') return false;
+  const pad = size * 0.35 + overlay.scanBlur * 3;
+  const scale = Math.min(5, 8192 / (width + 2 * pad), 2048 / (size * 1.6 + 2 * pad));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil((width + pad * 2) * scale);
+  canvas.height = Math.ceil((size * 1.6 + pad * 2) * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx || !('filter' in ctx)) return false;
+  const family = face?.family || getFontOptionById(overlay.fontId || 'arial').family;
+  const addFace = face && !document.fonts.has(face);
+  if (addFace) document.fonts.add(face);
+  const origin = pad + size * 1.2;
+  try {
+    ctx.font = `${overlay.italic ? 'italic ' : ''}${overlay.bold ? 700 : 400} ${size * scale}px "${family}", Arial`;
+    ctx.fillStyle = overlay.color || '#0f172a';
+    ctx.filter = `blur(${overlay.scanBlur * scale}px)`;
+    ctx.translate(pad * scale, origin * scale);
+    ctx.scale(width * scale / (ctx.measureText(line).width || 1), 1);
+    ctx.fillText(line, 0, 0);
+  } finally {
+    if (addFace) document.fonts.delete(face);
+  }
+  const image = await page.doc.embedPng(canvas.toDataURL());
+  page.drawImage(image, {
+    x: x - pad, y: baseline + origin - canvas.height / scale,
+    width: canvas.width / scale, height: canvas.height / scale
+  });
+  return true;
+}
+
 async function drawOverlays(
   page: PDFPage,
   overlays: PageOverlay[],
@@ -995,6 +1058,7 @@ async function drawOverlays(
     courier: PDFFont;
     courierBold: PDFFont;
     imported: Map<PageOverlay, PDFFont>;
+    faces: Map<PageOverlay, FontFace>;
     custom: Map<string, PDFFont>;
   }
 ) {
@@ -1136,23 +1200,25 @@ async function drawOverlays(
       const color = hexToRgb(overlay.color || '#0f172a');
       const lines = overlay.text.replace(/\r/g, '').split('\n');
       const lineHeight = fontSize * 1.05;
-      lines.forEach((line, idx) => {
+      for (const [idx, line] of lines.entries()) {
         const textWidth = font!.widthOfTextAtSize(line || ' ', fontSize);
-        let drawX = x;
+        let drawX = x + (overlay.textInset ?? 0);
         if (overlay.align === 'center') drawX = x + (w - textWidth) / 2;
         if (overlay.align === 'right') drawX = x + w - textWidth;
+        const baseline = Math.max(0, y + h - (overlay.baselineOffset ?? fontSize * 0.92) - idx * lineHeight);
+        const softened = await drawScannedLine(page, overlay, line, drawX, baseline, textWidth, fontSize, fonts.faces.get(overlay));
         page.drawText(line || ' ', {
           x: Math.max(0, drawX),
-          y: Math.max(0, y + h - fontSize * 0.92 - idx * lineHeight),
+          y: baseline,
           size: fontSize,
           font: font!,
           color: rgb(color.r, color.g, color.b),
           // O editor mantém as linhas explícitas. A fonte embutida pode ser
           // mais larga que a fonte do navegador; maxWidth criava linhas extras
           // no export e sobrepunha o próximo campo do documento.
-          opacity
+          opacity: softened ? 0 : opacity
         });
-      });
+      }
     }
   }
 }
@@ -1167,6 +1233,7 @@ async function buildFontKit(outDoc: PDFDocument, pages: PageItem[]) {
     courier: await outDoc.embedFont(StandardFonts.Courier),
     courierBold: await outDoc.embedFont(StandardFonts.CourierBold),
     imported: new Map<PageOverlay, PDFFont>(),
+    faces: new Map<PageOverlay, FontFace>(),
     custom: new Map<string, PDFFont>()
   };
 
@@ -1182,6 +1249,7 @@ async function buildFontKit(outDoc: PDFDocument, pages: PageItem[]) {
         embedded.set(local.bytes, font);
       }
       fonts.imported.set(o, font);
+      fonts.faces.set(o, local.face);
       continue;
     }
     const option = getFontOptionById(o.fontId || 'inter');
