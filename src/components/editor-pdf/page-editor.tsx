@@ -28,7 +28,11 @@ import {
   EDITOR_FONTS,
   ensureFontCssLoaded,
   getFontOptionById,
-  resolveFontFromPdfName
+  importKey,
+  readImportedFont,
+  targetFamily,
+  resolveFontFromPdfName,
+  normalizePdfFontName
 } from '@/lib/editor-pdf/fonts';
 import {
   PAGE_PRESETS,
@@ -93,6 +97,13 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
   const [boardHeight, setBoardHeight] = useState(800);
   const [zoom, setZoom] = useState(100);
   const [fontStatus, setFontStatus] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [imports, setImports] = useState(() => page.importedFonts || new Map<string, import('@/lib/editor-pdf/fonts').ImportedFont>());
+  useEffect(() => {
+    imports.forEach(({ face }) => document.fonts.add(face));
+    return () => imports.forEach(({ face }) => document.fonts.delete(face));
+  }, [imports]);
   const [fontSizeInput, setFontSizeInput] = useState<{ id: string; value: string } | null>(null);
   const [drag, setDrag] = useState<{
     mode: 'move' | 'resize' | 'create' | 'pending' | 'raster-text';
@@ -130,6 +141,23 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
   const size = resolvePageSize(draft);
   const aspect = size.width / Math.max(size.height, 1);
   const selected = draft.overlays.find((o) => o.id === selectedId) || null;
+  const selectedKey = selected ? importKey(selected) : '';
+  const imported = imports.get(selectedKey);
+  useEffect(() => setImportError(''), [selectedKey]);
+
+  async function importFont(file: File, target: PageOverlay) {
+    setImporting(true);
+    setImportError('');
+    try {
+      const data = await readImportedFont(file, target);
+      setImports(prev => new Map(prev).set(importKey(target), data));
+    } catch (error) {
+      setImportError(error instanceof Error && /^(Família|Estilo|A fonte|Escolha)/.test(error.message)
+        ? error.message : 'Não foi possível ler a fonte. Verifique o arquivo TTF ou OTF.');
+    } finally {
+      setImporting(false);
+    }
+  }
   const textCount = draft.overlays.filter((o) => o.kind === 'text' && o.fromPdf).length;
   const graphicCount = draft.overlays.filter(
     (o) => o.fromPdf && (o.kind === 'image' || o.kind === 'line' || o.kind === 'rect')
@@ -854,6 +882,9 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
 
   function cssFontFamily(overlay: PageOverlay) {
     const opt = getFontOptionById(overlay.fontId || 'inter');
+    const local = imports.get(importKey(overlay));
+    if (local) return local.face.family;
+    if (opt.id === 'helvetica-world') return 'Arial, Helvetica, sans-serif';
     return `"${opt.family}", ${
       opt.standard === 'TimesRoman' ? 'Georgia, serif' : opt.standard === 'Courier' ? 'monospace' : 'Arial, Helvetica, sans-serif'
     }`;
@@ -908,13 +939,23 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
 
   function applyFontToSelected(fontId: string) {
     if (!selectedId) return;
+    if (fontId === 'detected' && selected?.pdfFontName) {
+      const original = resolveFontFromPdfName(selected.pdfFontName);
+      updateOverlayTracked(selectedId, {
+        useCatalogFont: false,
+        fontId: original.option.id,
+        fontLabel: original.displayName
+      });
+      return;
+    }
     const opt = getFontOptionById(fontId);
     ensureFontCssLoaded(opt);
     updateOverlayTracked(selectedId, {
+      useCatalogFont: true,
       fontId: opt.id,
       fontLabel: opt.family
     });
-    setFontStatus(`Fonte do bloco: ${opt.family} (carregada para edição)`);
+    setFontStatus(`Fonte do bloco: ${opt.family}`);
   }
 
   function changeZoom(value: number) {
@@ -993,9 +1034,11 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
           </Button>
           <Button
             size="sm"
+            disabled={importing}
             onClick={() =>
               onSave({
                 ...draft,
+                importedFonts: imports,
                 textLayerReady: true
               })
             }
@@ -1589,24 +1632,44 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
               ) : (
                 <div className="space-y-2">
                   <div className="rounded-xl border border-sky-100 bg-sky-50/80 px-3 py-2 text-xs leading-5 text-slate-700">
-                    <p className="font-bold text-sky-900">Fonte de edição</p>
-                    <p className="mt-0.5 font-semibold text-slate-900">
-                      {getFontOptionById(selected.fontId || 'inter').family}
-                    </p>
-                    {selected.pdfFontName ? (
-                      <p className="mt-1 break-all text-[0.65rem] text-slate-500">
-                        PDF: {resolveFontFromPdfName(selected.pdfFontName).displayName}
-                        {selected.pdfFontName !== resolveFontFromPdfName(selected.pdfFontName).displayName
-                          ? ` (${selected.pdfFontName})`
-                          : ''}
-                      </p>
-                    ) : null}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-sky-900">{selected.pdfFontName && !selected.useCatalogFont ? 'Fonte detectada' : 'Fonte de edição'}</p>
+                        <p className="break-words font-semibold text-slate-900">{normalizePdfFontName(targetFamily(selected))}</p>
+                      </div>
+                      <label className="relative shrink-0 cursor-pointer rounded-lg border border-sky-300 bg-white px-2 py-1 font-semibold text-sky-800 focus-within:ring-2">
+                        {importing ? 'Lendo…' : imported ? 'Substituir' : 'Importar fonte'}
+                        <input type="file" accept=".ttf,.otf" className="sr-only" disabled={importing}
+                          aria-label="Importar fonte"
+                          onChange={event => {
+                            const file = event.target.files?.[0];
+                            event.target.value = '';
+                            if (file) void importFont(file, selected);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {imported ? (
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <span className="break-all text-emerald-800" role="status">Em uso: {imported.label}</span>
+                        <button type="button" className="underline" onClick={() => {
+                          const next = new Map(imports);
+                          next.delete(selectedKey);
+                          setImports(next);
+                          setImportError('');
+                        }}>Remover fonte</button>
+                      </div>
+                    ) : (
+                      <p>Prévia sem importação: {selected.fontId === 'helvetica-world' ? 'Arial' : getFontOptionById(selected.fontId || 'inter').family}</p>
+                    )}
+                    <p className="mt-1 text-[11px] leading-4">TTF ou OTF com licença de uso. A fonte fica só neste PDF até baixar ou recomeçar. Os caracteres usados são incorporados ao PDF.</p>
+                    {importError && <p role="alert" className="mt-1 text-red-700">{importError}</p>}
                   </div>
 
                   <FormField
                     label="Fonte do bloco"
                     htmlFor="ov-font"
-                    hint={selected.fromPdf
+                    hint={imported ? 'A fonte importada vale para os trechos desta família e estilo no PDF.' : selected.fromPdf
                       ? 'Usamos o nome da fonte registrado no PDF para escolher uma equivalente.'
                       : selected.coverX != null
                         ? 'Em imagens, a fonte é estimada pelo formato das letras e dos números.'
@@ -1614,9 +1677,13 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                   >
                     <Select
                       id="ov-font"
-                      value={selected.fontId || 'inter'}
+                      value={imported ? 'imported' : selected.fontId || 'inter'}
                       onChange={(e) => applyFontToSelected(e.target.value)}
                     >
+                      {imported && <option value="imported">{imported.label}</option>}
+                      {selected.useCatalogFont && selected.pdfFontName && (
+                        <option value="detected">Voltar à fonte detectada</option>
+                      )}
                       {EDITOR_FONTS.map((f) => (
                         <option key={f.id} value={f.id}>
                           {f.family}

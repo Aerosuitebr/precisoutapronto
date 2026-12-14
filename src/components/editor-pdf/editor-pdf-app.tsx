@@ -544,6 +544,8 @@ export function EditorPdfApp({
         onRasterizedPage: () => { rasterized = true; }
       });
       downloadBytes(bytes as Uint8Array, buildPrecisouTaProntoDownloadName('pdf'));
+      const exported = new Set(list.map(p => p.sourceId));
+      setPages(prev => prev.map(p => exported.has(p.sourceId) ? { ...p, importedFonts: undefined } : p));
       trackEvent('tool_completed', { tool_name: 'editor-pdf', output: 'pdf' });
       toast(rasterized ? t.toastPdfRasterized : t.toastPdfSuccess);
     } catch (err) {
@@ -580,7 +582,7 @@ export function EditorPdfApp({
                 ? blankPageThumbnail(next.pageSize.width, next.pageSize.height)
                 : next.thumbnail
             }
-          : p
+          : p.sourceId === next.sourceId ? { ...p, importedFonts: next.importedFonts } : p
       )
     );
     setEditingPageId(null);

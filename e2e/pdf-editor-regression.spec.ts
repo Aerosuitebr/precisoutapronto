@@ -1,6 +1,76 @@
 import { expect, test } from '@playwright/test';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
+import fontkit from '@pdf-lib/fontkit';
+import { isBoldPdfFont, resolveFontFromPdfName } from '../src/lib/editor-pdf/fonts';
+
+test('Helvetica World preserves the family and weight without matching plain Helvetica', () => {
+  for (const [name, bold] of [['ABCDEF+HelveticaWorld-Regular', false], ['Helvetica World Bold', true]] as const) {
+    expect(resolveFontFromPdfName(name).option.id).toBe('helvetica-world');
+    expect(isBoldPdfFont(name)).toBe(bold);
+  }
+  expect(resolveFontFromPdfName('Helvetica-Bold').option.id).toBe('arial');
+});
+
+const testFont = 'e2e/fixtures/DejaVuSans-test.ttf';
+for (const { family, bold, path } of [
+  { family: 'DejaVuSans', bold: false, path: testFont },
+  { family: 'HelveticaWorld', bold: false, path: process.env.E2E_HELVETICA_WORLD },
+  { family: 'HelveticaWorld', bold: true, path: process.env.E2E_HELVETICA_WORLD_BOLD }
+]) {
+  test(`temporary ${family} ${bold ? 'Bold' : 'Regular'} is embedded and discarded`, async ({ page, baseURL }) => {
+    test.skip(!path || !baseURL || !['localhost', '127.0.0.1'].includes(new URL(baseURL!).hostname));
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const font = await doc.embedFont(await readFile(path!), { subset: true });
+    doc.addPage().drawText('Texto original', { x: 40, y: 700, size: 16, font });
+    await page.goto('/ferramentas/editor-pdf');
+    await page.locator('input[type=file]').first().setInputFiles({
+      name: 'world.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save())
+    });
+    await page.getByRole('button', { name: 'Editar conteúdo da página' }).click();
+    await page.getByLabel('Texto original', { exact: true }).click();
+    if (family === 'HelveticaWorld') await expect(page.getByRole('combobox', { name: 'Fonte do bloco' })).toHaveValue('helvetica-world');
+    const upload = page.getByLabel('Importar fonte', { exact: true });
+    if (family === 'HelveticaWorld') {
+      await upload.setInputFiles(testFont);
+      await expect(page.getByText(/Família diferente/)).toBeVisible();
+      const other = bold ? process.env.E2E_HELVETICA_WORLD : process.env.E2E_HELVETICA_WORLD_BOLD;
+      if (other) {
+        await upload.setInputFiles(other);
+        await expect(page.getByText(/Estilo diferente/)).toBeVisible();
+      }
+    }
+    await upload.setInputFiles(path!);
+    await expect(page.getByText(new RegExp('Em uso: ' + family))).toBeVisible();
+    const weight = bold ? '700' : '400';
+    const checkbox = page.getByRole('checkbox', { name: 'Negrito' });
+    await expect(checkbox).toBeChecked({ checked: bold });
+    const field = page.getByRole('textbox', { name: 'Editar texto', exact: true });
+    await field.fill('Edição São João 123');
+    await expect(field).toHaveCSS('font-family', /PDFLocal-/);
+    await expect(field).toHaveCSS('font-weight', weight);
+    expect(await page.evaluate(w => Array.from(document.fonts).some(face =>
+      face.family.startsWith('PDFLocal-') && face.weight === w && face.status === 'loaded'
+    ), weight)).toBe(true);
+    await page.getByRole('button', { name: 'Salvar página' }).click();
+    const pending = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Baixar PDF final' }).click();
+    const bytes = await readFile((await (await pending).path())!);
+    await page.getByRole('button', { name: 'Editar conteúdo da página' }).click();
+    await page.getByLabel('Edição São João 123', { exact: true }).click();
+    await expect(page.getByText(new RegExp('Em uso: ' + family))).toHaveCount(0);
+    expect(await page.evaluate(() => Array.from(document.fonts).some(face => face.family.startsWith('PDFLocal-')))).toBe(false);
+    await page.reload();
+    await page.locator('input[type=file]').first().setInputFiles({
+      name: 'edited.pdf', mimeType: 'application/pdf', buffer: bytes
+    });
+    await page.getByRole('button', { name: 'Editar conteúdo da página' }).click();
+    await page.getByLabel('Edição São João 123', { exact: true }).click();
+    if (family === 'HelveticaWorld') await expect(page.getByRole('combobox', { name: 'Fonte do bloco' })).toHaveValue('helvetica-world');
+    await expect(checkbox).toBeChecked({ checked: bold });
+  });
+}
 
 test('selection follows PDF font and style changes', async ({ page }) => {
   const doc = await PDFDocument.create();

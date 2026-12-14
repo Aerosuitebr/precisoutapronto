@@ -33,6 +33,7 @@ export interface PageOverlay {
   fontLabel?: string;
   /** ID no catálogo EDITOR_FONTS. */
   fontId?: string;
+  useCatalogFont?: boolean;
   imageDataUrl?: string;
   fill?: string;
   /** Cor do traço (linhas). */
@@ -66,6 +67,7 @@ export interface SourceFile {
 }
 
 export interface PageItem {
+  importedFonts?: Map<string, import('./fonts').ImportedFont>;
   id: string;
   sourceId: string;
   sourcePageIndex: number;

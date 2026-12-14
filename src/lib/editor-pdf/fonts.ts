@@ -34,6 +34,13 @@ export const EDITOR_FONTS: EditorFontOption[] = [
     standard: 'Helvetica'
   },
   {
+    id: 'helvetica-world',
+    family: 'Helvetica World',
+    fontsourceId: 'arimo',
+    aliases: ['helveticaworld', 'helveticaworldlt'],
+    standard: 'Helvetica'
+  },
+  {
     id: 'times-new-roman',
     family: 'Times New Roman',
     fontsourceId: 'tinos',
@@ -164,6 +171,57 @@ export const EDITOR_FONTS: EditorFontOption[] = [
 const loadedCss = new Set<string>();
 const ttfCache = new Map<string, ArrayBuffer>();
 
+export interface ImportedFont {
+  bytes: ArrayBuffer;
+  face: FontFace;
+  label: string;
+}
+
+type FontTarget = Pick<import('./types').PageOverlay, 'pdfFontName' | 'fontId' | 'bold' | 'italic' | 'useCatalogFont'>;
+
+export function targetFamily(target: FontTarget) {
+  return target.pdfFontName && !target.useCatalogFont
+    ? target.pdfFontName
+    : getFontOptionById(target.fontId || 'inter').family;
+}
+
+function familyKey(name: string) {
+  return slug(pdfFontFamilyBase(name.replace(/-\d+$/, ''))).replace(/(?:psmt|mt|ps)$/, '');
+}
+
+export function importKey(target: FontTarget) {
+  return [familyKey(targetFamily(target)), Number(!!target.bold), Number(!!target.italic)].join(':');
+}
+
+export async function readImportedFont(file: File, target: FontTarget): Promise<ImportedFont> {
+  if (!/\.(ttf|otf)$/i.test(file.name) || file.size > 32 * 1024 * 1024) {
+    throw new Error('Escolha um arquivo TTF ou OTF de até 32 MB.');
+  }
+  const { default: fontkit } = await import('@pdf-lib/fontkit');
+  const bytes = await file.arrayBuffer();
+  const font = fontkit.create(new Uint8Array(bytes));
+  const names = [font.familyName, font.postscriptName].filter((n): n is string => !!n);
+  const expected = familyKey(targetFamily(target));
+  if (!expected || !names.some(name => familyKey(name) === expected)) {
+    throw new Error('Família diferente da selecionada. Confira o nome da fonte.');
+  }
+  const os = font['OS/2'] as { usWeightClass?: number; fsType?: { noEmbedding?: boolean; noSubsetting?: boolean; bitmapOnly?: boolean } };
+  if (os?.fsType?.noEmbedding || os?.fsType?.noSubsetting || os?.fsType?.bitmapOnly) {
+    throw new Error('A fonte restringe a incorporação de caracteres no PDF.');
+  }
+  const style = [font.subfamilyName, font.postscriptName].join(' ');
+  const bold = (os?.usWeightClass ?? 0) >= 600 || isBoldPdfFont(style);
+  const italic = !!font.head?.macStyle?.italic || /italic|oblique/i.test(style);
+  if (bold !== !!target.bold || italic !== !!target.italic) {
+    throw new Error('Estilo diferente. Selecione a variante correspondente ao negrito e itálico do texto.');
+  }
+  const face = await new FontFace('PDFLocal-' + crypto.randomUUID(), bytes, {
+    weight: bold ? '700' : '400',
+    style: italic ? 'italic' : 'normal'
+  }).load();
+  return { bytes, face, label: font.postscriptName || names[0] };
+}
+
 /** Remove subset prefix (ABCDEF+) e normaliza o nome da fonte do PDF. */
 export function normalizePdfFontName(raw?: string | null): string {
   if (!raw) return '';
@@ -186,6 +244,7 @@ function slug(s: string) {
 function scoreMatch(query: string, option: EditorFontOption): number {
   const q = slug(query);
   if (!q) return 0;
+  if (option.id === 'helvetica-world') return q.includes('helveticaworld') ? 100 : 0;
   const familySlug = slug(option.family);
   if (q === familySlug) return 100;
   if (familySlug.includes(q) || q.includes(familySlug)) return 80;

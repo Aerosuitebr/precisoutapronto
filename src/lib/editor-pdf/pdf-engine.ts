@@ -3,6 +3,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { matchRasterFont } from '@/lib/editor-pdf/raster-font';
 import {
   fetchFontTtf,
+  importKey,
   getFontOptionById,
   isBoldPdfFont,
   resolveFontFromPdfName
@@ -993,6 +994,7 @@ async function drawOverlays(
     timesBold: PDFFont;
     courier: PDFFont;
     courierBold: PDFFont;
+    imported: Map<PageOverlay, PDFFont>;
     custom: Map<string, PDFFont>;
   }
 ) {
@@ -1119,7 +1121,7 @@ async function drawOverlays(
       const option = getFontOptionById(overlay.fontId || 'inter');
       const weightKey = overlay.bold ? '700' : '400';
       const customKey = `${option.id}-${weightKey}-${Boolean(overlay.italic)}`;
-      let font = fonts.custom.get(customKey);
+      let font = fonts.imported.get(overlay) || fonts.custom.get(customKey);
       if (!font) {
         if (option.standard === 'TimesRoman') {
           font = overlay.bold ? fonts.timesBold : fonts.times;
@@ -1155,7 +1157,7 @@ async function drawOverlays(
   }
 }
 
-async function buildFontKit(outDoc: PDFDocument, overlays: PageOverlay[]) {
+async function buildFontKit(outDoc: PDFDocument, pages: PageItem[]) {
   outDoc.registerFontkit(fontkit);
   const fonts = {
     regular: await outDoc.embedFont(StandardFonts.Helvetica),
@@ -1164,12 +1166,24 @@ async function buildFontKit(outDoc: PDFDocument, overlays: PageOverlay[]) {
     timesBold: await outDoc.embedFont(StandardFonts.TimesRomanBold),
     courier: await outDoc.embedFont(StandardFonts.Courier),
     courierBold: await outDoc.embedFont(StandardFonts.CourierBold),
+    imported: new Map<PageOverlay, PDFFont>(),
     custom: new Map<string, PDFFont>()
   };
 
   const needed = new Map<string, { optionId: string; bold: boolean; italic: boolean }>();
-  for (const o of overlays) {
+  const embedded = new Map<ArrayBuffer, PDFFont>();
+  for (const page of pages) for (const o of page.overlays) {
     if (o.kind !== 'text' || isFromPdfPristine(o) || !o.text?.trim()) continue;
+    const local = page.importedFonts?.get(importKey(o));
+    if (local) {
+      let font = embedded.get(local.bytes);
+      if (!font) {
+        font = await outDoc.embedFont(local.bytes, { subset: true });
+        embedded.set(local.bytes, font);
+      }
+      fonts.imported.set(o, font);
+      continue;
+    }
     const option = getFontOptionById(o.fontId || 'inter');
     const bold = Boolean(o.bold);
     const italic = Boolean(o.italic);
@@ -1209,8 +1223,7 @@ export async function buildFinalPdf(
   const outDoc = await PDFDocument.create();
   const srcDocCache = new Map<string, PDFDocument>();
   const protectedSources = new Set<string>();
-  const allOverlays = pages.flatMap((p) => p.overlays);
-  const fonts = await buildFontKit(outDoc, allOverlays);
+  const fonts = await buildFontKit(outDoc, pages);
 
   for (const p of pages) {
     const target = resolvePageSize(p);
