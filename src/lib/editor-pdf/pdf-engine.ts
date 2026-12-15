@@ -607,8 +607,44 @@ export async function extractPageTextOverlays(
     });
   }
 
+  // Alguns PDFs representam cada glifo como um item separado. Sem agrupá-los,
+  // os alvos de clique se sobrepõem e só o caractere de cima pode ser editado.
+  // Junta itens contíguos da mesma linha e estilo em um único trecho editável.
+  const grouped: PageOverlay[] = [];
+  for (const next of overlays) {
+    const prev = grouped[grouped.length - 1];
+    const size = Math.max(prev?.fontSize || 12, next.fontSize || 12);
+    const gap = prev ? ((next.x - (prev.x + prev.w)) / 100) * viewport.width : Infinity;
+    const sameStyle = prev && prev.fromPdf && next.fromPdf &&
+      prev.pdfFontName === next.pdfFontName && prev.fontId === next.fontId &&
+      prev.bold === next.bold && prev.italic === next.italic &&
+      Math.abs((prev.fontSize || 12) - (next.fontSize || 12)) <= size * 0.08;
+    const sameLine = prev && Math.abs(prev.y - next.y) / 100 * viewport.height <= size * 0.28;
+    if (!prev || !sameStyle || !sameLine || gap < -size * 0.3 || gap > size * 0.65) {
+      grouped.push(next);
+      continue;
+    }
+    const left = Math.min(prev.x, next.x);
+    const top = Math.min(prev.y, next.y);
+    const right = Math.max(prev.x + prev.w, next.x + next.w);
+    const bottom = Math.max(prev.y + prev.h, next.y + next.h);
+    const separator = gap > size * 0.18 && !/\s$/.test(prev.text || '') ? ' ' : '';
+    const text = `${prev.text || ''}${separator}${next.text || ''}`;
+    const originalText = `${prev.originalText || ''}${separator}${next.originalText || ''}`;
+    grouped[grouped.length - 1] = {
+      ...prev,
+      x: left, y: top, w: right - left, h: bottom - top,
+      coverX: left, coverY: top, coverW: right - left, coverH: bottom - top,
+      text, originalText,
+      textCovers: [
+        ...(prev.textCovers || [{ x: prev.coverX ?? prev.x, y: prev.coverY ?? prev.y, w: prev.coverW ?? prev.w, h: prev.coverH ?? prev.h }]),
+        ...(next.textCovers || [{ x: next.coverX ?? next.x, y: next.coverY ?? next.y, w: next.coverW ?? next.w, h: next.coverH ?? next.h }])
+      ]
+    };
+  }
+
   await doc.destroy();
-  return overlays;
+  return grouped;
 }
 
 type Matrix = [number, number, number, number, number, number];
