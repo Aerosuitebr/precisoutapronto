@@ -84,7 +84,12 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "${SSH_PRIVATE_KEY}" > ~/.ssh/vultr_deploy
           chmod 600 ~/.ssh/vultr_deploy
-          SSH_OPTS=(-T -i ~/.ssh/vultr_deploy -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=30 -o ConnectionAttempts=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+          # SSH nao interativo marca o trafego como CS1. Em algumas rotas entre
+          # o runner e o Vultr isso cai para cerca de 40 kB/s (os 34 MB nao cabem
+          # em 8 min). IPQoS=none tira a marca. Conexao saudavel envia o pacote
+          # em cerca de 3 s. Sonda curta descarta socket lento e abre outro.
+          # A ultima tentativa espera o ritmo lento, se todas vierem assim.
+          SSH_OPTS=(-T -i ~/.ssh/vultr_deploy -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=30 -o ConnectionAttempts=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o IPQoS=none)
           TARGET="${USER}@${HOST}"
           ARCHIVE="/tmp/${DEPLOY_ARCHIVE}"
           CHECKSUM=$(sha256sum "${ARCHIVE}")
@@ -99,22 +104,44 @@ jobs:
             exit 1
           fi
 
-          # Transfere pelo canal SSH sem depender do subsistema SFTP.
-          for attempt in 1 2; do
-            echo "==> Enviar ${ARCHIVE_BYTES} bytes (tentativa ${attempt}/2, limite: 8 minutos)"
-            if timeout 480 ssh "${SSH_OPTS[@]}" "${TARGET}" \
-              "set -eu; umask 077; echo 'Recebendo pacote no Vultr'; dd of='${ARCHIVE}.part' bs=128K status=progress; echo 'Validando SHA-256'; printf '%s  %s\n' '${CHECKSUM}' '${ARCHIVE}.part' | sha256sum -c -; mv -f '${ARCHIVE}.part' '${ARCHIVE}'" \
-              < "${ARCHIVE}"; then
-              break
-            else
-              status=$?
-              timeout 30 ssh "${SSH_OPTS[@]}" "${TARGET}" "rm -f '${ARCHIVE}.part' '${ARCHIVE}'" </dev/null || true
-              if [[ "${attempt}" == 2 ]]; then
-                echo "::error::Nao foi possivel enviar e verificar o pacote no Vultr (codigo ${status})."
-                exit "${status}"
-              fi
+          send_archive() {
+            local limit="$1"
+            timeout "$limit" ssh "${SSH_OPTS[@]}" "${TARGET}" \
+              "set -eu; umask 077; dd of='${ARCHIVE}.part' bs=128K status=none; echo 'Validando SHA-256'; printf '%s  %s\n' '${CHECKSUM}' '${ARCHIVE}.part' | sha256sum -c -; mv -f '${ARCHIVE}.part' '${ARCHIVE}'" \
+              < "${ARCHIVE}"
+          }
+
+          part_size() {
+            local size
+            size="$(timeout 30 ssh "${SSH_OPTS[@]}" "${TARGET}" "if test -f '${ARCHIVE}.part'; then stat -c %s '${ARCHIVE}.part'; else echo 0; fi" </dev/null 2>/dev/null || true)"
+            size="${size//[^0-9]/}"
+            if [[ -z "${size}" ]]; then
+              size=0
             fi
+            printf '%s' "${size}"
+          }
+
+          delivered=0
+          for attempt in 1 2 3 4; do
+            if [[ "${attempt}" == 4 ]]; then
+              limit=1500
+            else
+              limit=60
+            fi
+            echo "==> Enviar ${ARCHIVE_BYTES} bytes (tentativa ${attempt}/4, limite: ${limit}s)"
+            if send_archive "${limit}"; then
+              delivered=1
+              break
+            fi
+            echo "==> Tentativa ${attempt} encerrou com $(part_size) de ${ARCHIVE_BYTES} bytes"
+            timeout 20 ssh "${SSH_OPTS[@]}" "${TARGET}" "rm -f '${ARCHIVE}.part'" </dev/null || true
           done
+
+          if [[ "${delivered}" != 1 ]]; then
+            timeout 30 ssh "${SSH_OPTS[@]}" "${TARGET}" "rm -f '${ARCHIVE}.part' '${ARCHIVE}'" </dev/null || true
+            echo "::error::Nao foi possivel enviar e verificar o pacote no Vultr."
+            exit 1
+          fi
 
           echo "==> Executar publicacao no servidor"
           ssh "${SSH_OPTS[@]}" "${TARGET}" \
