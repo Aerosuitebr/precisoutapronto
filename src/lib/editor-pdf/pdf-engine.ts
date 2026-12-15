@@ -609,18 +609,26 @@ export async function extractPageTextOverlays(
 
   // Alguns PDFs representam cada glifo como um item separado. Sem agrupá-los,
   // os alvos de clique se sobrepõem e só o caractere de cima pode ser editado.
-  // Junta itens contíguos da mesma linha e estilo em um único trecho editável.
+  // Ordena por linha e posição, pois o PDF pode intercalar caracteres na ordem
+  // interna dos operadores. Depois junta os itens visualmente contíguos.
+  const ordered = [...overlays].sort((a, b) => {
+    const baselineA = a.baselineOffset == null ? a.y * viewport.height / 100 : a.y * viewport.height / 100 + a.baselineOffset;
+    const baselineB = b.baselineOffset == null ? b.y * viewport.height / 100 : b.y * viewport.height / 100 + b.baselineOffset;
+    const tolerance = Math.min(a.fontSize || 12, b.fontSize || 12) * 0.25;
+    return Math.abs(baselineA - baselineB) > tolerance ? baselineA - baselineB : a.x - b.x;
+  });
   const grouped: PageOverlay[] = [];
-  for (const next of overlays) {
+  for (const next of ordered) {
     const prev = grouped[grouped.length - 1];
     const size = Math.max(prev?.fontSize || 12, next.fontSize || 12);
     const gap = prev ? ((next.x - (prev.x + prev.w)) / 100) * viewport.width : Infinity;
     const sameStyle = prev && prev.fromPdf && next.fromPdf &&
-      prev.pdfFontName === next.pdfFontName && prev.fontId === next.fontId &&
       prev.bold === next.bold && prev.italic === next.italic &&
       Math.abs((prev.fontSize || 12) - (next.fontSize || 12)) <= size * 0.08;
-    const sameLine = prev && Math.abs(prev.y - next.y) / 100 * viewport.height <= size * 0.28;
-    if (!prev || !sameStyle || !sameLine || gap < -size * 0.3 || gap > size * 0.65) {
+    const prevBaseline = prev ? (prev.y * viewport.height / 100) + (prev.baselineOffset || 0) : 0;
+    const nextBaseline = (next.y * viewport.height / 100) + (next.baselineOffset || 0);
+    const sameLine = prev && Math.abs(prevBaseline - nextBaseline) <= size * 0.3;
+    if (!prev || !sameStyle || !sameLine || gap < -size * 0.3 || gap > size * 1.05) {
       grouped.push(next);
       continue;
     }
@@ -631,9 +639,13 @@ export async function extractPageTextOverlays(
     const separator = gap > size * 0.18 && !/\s$/.test(prev.text || '') ? ' ' : '';
     const text = `${prev.text || ''}${separator}${next.text || ''}`;
     const originalText = `${prev.originalText || ''}${separator}${next.originalText || ''}`;
+    const baseline = prevBaseline;
+    const inset = prev.x * viewport.width / 100 + (prev.textInset || 0);
     grouped[grouped.length - 1] = {
       ...prev,
       x: left, y: top, w: right - left, h: bottom - top,
+      baselineOffset: baseline - top * viewport.height / 100,
+      textInset: inset - left * viewport.width / 100,
       coverX: left, coverY: top, coverW: right - left, coverH: bottom - top,
       text, originalText,
       textCovers: [
