@@ -196,7 +196,7 @@ const COPY: Record<
     toastPdfSuccess: 'PDF gerado com sucesso!',
     toastPdfError: 'Erro ao gerar o PDF. Tente novamente.',
     toastPdfProtected: 'Este PDF possui proteção que impede a exportação. Abra uma cópia sem proteção e tente novamente.',
-    toastPdfRasterized: 'PDF baixado. As páginas protegidas foram convertidas em imagem; o texto original não fica selecionável na cópia.',
+    toastPdfRasterized: 'PDF baixado. Páginas com substituições ou proteção têm fundo em imagem. A seleção de texto pode ser limitada.',
     toastPdfFontError: 'A fonte disponível não aceita um dos caracteres digitados. Verifique sua conexão para carregar a fonte ou escolha outra fonte no editor.',
     toastPageSavedWithEdits: (count) => `Página salva com ${count} texto(s) alterado(s).`,
     toastPageSaved: 'Página salva.'
@@ -269,7 +269,7 @@ const COPY: Record<
     toastPdfSuccess: 'PDF generated successfully!',
     toastPdfError: 'Error generating the PDF. Try again.',
     toastPdfProtected: 'This PDF has protection that prevents export. Open an unprotected copy and try again.',
-    toastPdfRasterized: 'PDF downloaded. Protected pages were converted to images; original text is not selectable in the copy.',
+    toastPdfRasterized: 'PDF downloaded. Replaced or protected pages use an image background. Text selection may be limited.',
     toastPdfFontError: 'The available font does not support one of the entered characters. Check your connection to load the font or choose another font in the editor.',
     toastPageSavedWithEdits: (count) => `Page saved with ${count} edited text(s).`,
     toastPageSaved: 'Page saved.'
@@ -342,7 +342,7 @@ const COPY: Record<
     toastPdfSuccess: 'PDF generado con exito!',
     toastPdfError: 'Error al generar el PDF. Intenta de nuevo.',
     toastPdfProtected: 'Este PDF tiene protección que impide exportarlo. Abre una copia sin protección e inténtalo de nuevo.',
-    toastPdfRasterized: 'PDF descargado. Las páginas protegidas se convirtieron en imágenes; el texto original no se puede seleccionar en la copia.',
+    toastPdfRasterized: 'PDF descargado. Las páginas con sustituciones o protección tienen fondo de imagen. La selección de texto puede ser limitada.',
     toastPdfFontError: 'La fuente disponible no admite uno de los caracteres escritos. Comprueba tu conexión para cargar la fuente o elige otra fuente en el editor.',
     toastPageSavedWithEdits: (count) => `Pagina guardada con ${count} texto(s) modificado(s).`,
     toastPageSaved: 'Pagina guardada.'

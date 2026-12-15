@@ -79,6 +79,7 @@ for (const { family, bold, path } of [
     await page.getByLabel('Edição São João 123', { exact: true }).click();
     if (family === 'HelveticaWorld') await expect(page.getByRole('combobox', { name: 'Fonte do bloco' })).toHaveValue('helvetica-world');
     await expect(checkbox).toBeChecked({ checked: bold });
+    await expect(page.getByLabel('Texto original', { exact: true })).toHaveCount(0);
   });
 }
 
@@ -298,6 +299,44 @@ test(`long footer can be edited and downloaded (fonts available: ${fontsAvailabl
 });
 }
 
+test('export removes the previous date on a page with a shifted crop box', async ({ page }) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([400, 320]);
+  sheet.setCropBox(0, 20, 400, 300);
+  sheet.drawText('06/05/2026.', { x: 30, y: 210, size: 14 });
+  await page.route('**/@fontsource/**', route => route.abort());
+  await page.goto('/ferramentas/editor-pdf');
+  const input = page.locator('input[type=file]').first();
+  await input.setInputFiles({ name: 'original.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save()) });
+  const open = page.getByRole('button', { name: 'Editar conteúdo da página' });
+  await open.click();
+  await page.getByLabel('06/05/2026.', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Editar texto', exact: true }).fill('14/12/2026.');
+  await page.getByRole('button', { name: 'Salvar página' }).click();
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Baixar PDF final' }).click();
+  const buffer = await readFile((await (await pending).path())!);
+  await page.reload();
+  await input.setInputFiles({ name: 'edited.pdf', mimeType: 'application/pdf', buffer });
+  await open.click();
+  await expect(page.getByLabel('14/12/2026.', { exact: true })).toHaveCount(1);
+  await expect(page.getByLabel('06/05/2026.', { exact: true })).toHaveCount(0);
+  const rows = await page.getByRole('application').locator('img').first().evaluate((img: HTMLImageElement) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 400;
+    canvas.height = 300;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0, 400, 300);
+    const ink = ctx.getImageData(20, 70, 140, 80).data;
+    return Array.from({ length: 80 }, (_, i) => i).filter(i =>
+      ink.subarray(i * 560, (i + 1) * 560).some(channel => channel < 120)
+    ).map(i => i + 70);
+  });
+  expect(rows.length).toBeGreaterThan(5);
+  expect(Math.min(...rows)).toBeGreaterThan(95);
+  expect(Math.max(...rows)).toBeLessThan(114);
+});
+
 test('export keeps an edited line on its baseline even in a narrow box', async ({ page }) => {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
@@ -335,4 +374,5 @@ test('export keeps an edited line on its baseline even in a narrow box', async (
   await page.getByRole('button', { name: 'Editar conteúdo da página' }).click();
   await expect(page.getByLabel(edited, { exact: true })).toBeVisible();
   await expect(page.getByLabel('Empregador de teste', { exact: true })).toBeVisible();
+  await expect(page.getByLabel(original, { exact: true })).toHaveCount(0);
 });

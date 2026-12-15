@@ -1282,6 +1282,39 @@ async function buildFontKit(outDoc: PDFDocument, pages: PageItem[]) {
   return fonts;
 }
 
+function replacementAreas(overlays: PageOverlay[]) {
+  return overlays.flatMap(o => {
+    if (o.kind === 'erase') return [{ x: o.x, y: o.y, w: o.w, h: o.h, fill: o.fill }];
+    if (o.kind !== 'text' || isFromPdfPristine(o) || (!o.fromPdf && !o.text?.trim()) ||
+        o.coverX == null || o.coverY == null || o.coverW == null || o.coverH == null) return [];
+    return [{ x: o.coverX, y: o.coverY, w: o.coverW, h: o.coverH, fill: o.coverFill }];
+  });
+}
+
+// A página já contém a aparência original. Recria apenas a busca dos trechos
+// intactos, sem carregar o fluxo de texto antigo ou campos do documento de origem.
+function restoreSearchableText(page: PDFPage, overlays: PageOverlay[], areas: ReturnType<typeof replacementAreas>,
+  box: ReturnType<typeof fitRect>, fonts: Awaited<ReturnType<typeof buildFontKit>>) {
+  for (const o of overlays) {
+    if (o.kind !== 'text' || !isFromPdfPristine(o) || !o.text?.trim()) continue;
+    if (areas.some(a => o.x + o.w / 2 >= a.x && o.x + o.w / 2 <= a.x + a.w &&
+      o.y + o.h / 2 >= a.y && o.y + o.h / 2 <= a.y + a.h)) continue;
+    const font = o.bold ? fonts.bold : fonts.regular;
+    const size = o.fontSize || 12;
+    try {
+      font.encodeText(o.text);
+    } catch {
+      // Caracteres fora de WinAnsi permanecem na imagem.
+      continue;
+    }
+    page.drawText(o.text, {
+      x: box.x + o.x * box.width / 100 + (o.textInset ?? 0),
+      y: box.y + (1 - o.y / 100) * box.height - (o.baselineOffset ?? size * 0.92),
+      font, size, opacity: 0
+    });
+  }
+}
+
 /** Monta o PDF final com ordem, rotação, tamanho, overlays, numeração e marca d'água. */
 export async function buildFinalPdf(
   pages: PageItem[],
@@ -1318,7 +1351,8 @@ export async function buildFinalPdf(
       }
     }
 
-    if (protectedSources.has(p.sourceId)) {
+    const areas = replacementAreas(p.overlays);
+    if (protectedSources.has(p.sourceId) || areas.length) {
       // PDF.js abre PDFs com senha de abertura vazia e restrições de edição.
       // pdf-lib não os descriptografa: exporta a aparência já renderizável.
       const source = sources.get(p.sourceId)!;
@@ -1336,10 +1370,19 @@ export async function buildFinalPdf(
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('PDF canvas unavailable');
         await original.render({ canvasContext: ctx, viewport }).promise;
+        // Apaga na mesma origem e escala da prévia, antes de embutir o fundo.
+        for (const area of areas) {
+          const left = Math.floor(area.x * canvas.width / 100);
+          const top = Math.floor(area.y * canvas.height / 100);
+          ctx.fillStyle = area.fill || '#ffffff';
+          ctx.fillRect(left, top, Math.ceil((area.x + area.w) * canvas.width / 100) - left,
+            Math.ceil((area.y + area.h) * canvas.height / 100) - top);
+        }
         const image = await outDoc.embedPng(canvas.toDataURL('image/png'));
         const page = outDoc.addPage([target.width, target.height]);
         const box = fitRect(base.width, base.height, target.width, target.height, p.pageSize.fit);
         page.drawImage(image, box);
+        if (areas.length) restoreSearchableText(page, p.overlays, areas, box, fonts);
         await drawOverlays(page, p.overlays, fonts);
         options.onRasterizedPage?.();
         canvas.width = 0;

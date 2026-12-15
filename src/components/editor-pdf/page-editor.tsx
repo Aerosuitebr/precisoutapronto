@@ -448,9 +448,9 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
     setDraft((prev) => {
       const target = prev.overlays.find((o) => o.id === id);
       let next = prev.overlays.filter((o) => o.id !== id);
-      // Cobre o raster original ao remover imagem do PDF.
+      // Mantém a área original marcada para remoção na exportação.
       if (
-        target?.kind === 'image' &&
+        (target?.kind === 'image' || target?.kind === 'text') &&
         target.fromPdf &&
         target.coverX != null &&
         target.coverY != null &&
