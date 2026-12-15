@@ -823,7 +823,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
     if (drag?.mode === 'raster-text') {
       const box = rasterRegion(e, drag);
       const image = previewRef.current;
-      if (image && box.w * image.naturalWidth >= 200 && box.h * image.naturalHeight >= 200) {
+      if (image && box.w * image.naturalWidth >= 24 && box.h * image.naturalHeight >= 12) {
         const id = nextId('ov');
         const style = sampleRasterTextStyle(image, box, size.height);
         const font = getFontOptionById(style.fontId || 'inter');
@@ -839,7 +839,9 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
           coverX: box.x,
           coverY: box.y,
           coverW: box.w,
-          coverH: box.h
+          coverH: box.h,
+          solidCover: true,
+          textCovers: [{ x: box.x, y: box.y, w: box.w, h: box.h }]
         };
         ensureFontCssLoaded(font);
         beginEditText(id);
@@ -1209,7 +1211,9 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                 ) {
                   return null;
                 }
-                const parts = overlay.textCovers ?? [{
+                const parts = overlay.solidCover ? [{
+                  x: overlay.coverX, y: overlay.coverY, w: overlay.coverW, h: overlay.coverH
+                }] : overlay.textCovers ?? [{
                   x: overlay.coverX, y: overlay.coverY, w: overlay.coverW, h: overlay.coverH
                 }];
                 return parts.map((part, index) => (
@@ -1464,10 +1468,10 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
             </div>
             <p className="mx-auto mt-3 max-w-xl text-center text-xs leading-5 text-slate-600">
               {tool === 'raster-text'
-                ? 'Arraste um retângulo justo ao redor de uma linha. Digite o texto e ajuste a fonte, se necessário.'
+                ? 'Arraste sobre o trecho para substituir. O fundo da área será coberto; depois digite o novo texto.'
                 : textCount > 0 || graphicCount > 0
-                ? `${textCount} texto(s)${graphicCount ? ` · ${graphicCount} imagem/linha` : ''}. Clique para editar; setas (ou Alt+setas) movem a caixa.`
-                : 'Clique em um texto para editar. Setas movem a seleção. Use as ferramentas para adicionar objetos.'}
+                ? `${textCount} linha(s) de texto${graphicCount ? ` · ${graphicCount} imagem/linha` : ''}. Clique em um trecho para editar a linha toda; setas (ou Alt+setas) movem a caixa.`
+                : 'Clique em um trecho para editar a linha toda. Setas movem a seleção. Use as ferramentas para adicionar objetos.'}
             </p>
           </div>
 

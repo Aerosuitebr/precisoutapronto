@@ -61,6 +61,8 @@ export interface PageOverlay {
   coverH?: number;
   /** Partes da região original que podem ser limpas sem apagar traços. */
   textCovers?: Pick<PageOverlay, 'x' | 'y' | 'w' | 'h'>[];
+  /** Cobre a caixa inteira com uma cor sólida ao substituir um trecho. */
+  solidCover?: boolean;
   /** Cor amostrada do fundo do PDF para cobrir o glyph (evita mancha branca). */
   coverFill?: string;
 }

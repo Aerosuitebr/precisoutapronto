@@ -610,7 +610,7 @@ export async function extractPageTextOverlays(
   // Alguns PDFs representam cada glifo como um item separado. Sem agrupá-los,
   // os alvos de clique se sobrepõem e só o caractere de cima pode ser editado.
   // Ordena por linha e posição, pois o PDF pode intercalar caracteres na ordem
-  // interna dos operadores. Depois junta os itens visualmente contíguos.
+  // interna dos operadores. Cada linha vira um único alvo de seleção/edição.
   const ordered = [...overlays].sort((a, b) => {
     const baselineA = a.baselineOffset == null ? a.y * viewport.height / 100 : a.y * viewport.height / 100 + a.baselineOffset;
     const baselineB = b.baselineOffset == null ? b.y * viewport.height / 100 : b.y * viewport.height / 100 + b.baselineOffset;
@@ -622,13 +622,10 @@ export async function extractPageTextOverlays(
     const prev = grouped[grouped.length - 1];
     const size = Math.max(prev?.fontSize || 12, next.fontSize || 12);
     const gap = prev ? ((next.x - (prev.x + prev.w)) / 100) * viewport.width : Infinity;
-    const sameStyle = prev && prev.fromPdf && next.fromPdf &&
-      prev.bold === next.bold && prev.italic === next.italic &&
-      Math.abs((prev.fontSize || 12) - (next.fontSize || 12)) <= size * 0.08;
     const prevBaseline = prev ? (prev.y * viewport.height / 100) + (prev.baselineOffset || 0) : 0;
     const nextBaseline = (next.y * viewport.height / 100) + (next.baselineOffset || 0);
     const sameLine = prev && Math.abs(prevBaseline - nextBaseline) <= size * 0.3;
-    if (!prev || !sameStyle || !sameLine || gap < -size * 0.3 || gap > size * 1.05) {
+    if (!prev || !sameLine) {
       grouped.push(next);
       continue;
     }
@@ -636,7 +633,9 @@ export async function extractPageTextOverlays(
     const top = Math.min(prev.y, next.y);
     const right = Math.max(prev.x + prev.w, next.x + next.w);
     const bottom = Math.max(prev.y + prev.h, next.y + next.h);
-    const separator = gap > size * 0.18 && !/\s$/.test(prev.text || '') ? ' ' : '';
+    const joined = `${prev.text || ''}${next.text || ''}`;
+    const isNumericRun = /^[\d./-]+$/.test(joined);
+    const separator = !isNumericRun && gap > size * 0.32 && !/\s$/.test(prev.text || '') ? ' ' : '';
     const text = `${prev.text || ''}${separator}${next.text || ''}`;
     const originalText = `${prev.originalText || ''}${separator}${next.originalText || ''}`;
     const baseline = prevBaseline;
@@ -647,11 +646,9 @@ export async function extractPageTextOverlays(
       baselineOffset: baseline - top * viewport.height / 100,
       textInset: inset - left * viewport.width / 100,
       coverX: left, coverY: top, coverW: right - left, coverH: bottom - top,
+      solidCover: true,
       text, originalText,
-      textCovers: [
-        ...(prev.textCovers || [{ x: prev.coverX ?? prev.x, y: prev.coverY ?? prev.y, w: prev.coverW ?? prev.w, h: prev.coverH ?? prev.h }]),
-        ...(next.textCovers || [{ x: next.coverX ?? next.x, y: next.coverY ?? next.y, w: next.coverW ?? next.w, h: next.coverH ?? next.h }])
-      ]
+      textCovers: [{ x: left, y: top, w: right - left, h: bottom - top }]
     };
   }
 
@@ -1367,10 +1364,10 @@ async function buildFontKit(outDoc: PDFDocument, pages: PageItem[]) {
 
 function replacementAreas(overlays: PageOverlay[]) {
   return overlays.flatMap(o => {
-    if (o.kind === 'erase') return [{ x: o.x, y: o.y, w: o.w, h: o.h, fill: o.fill, text: false }];
+    if (o.kind === 'erase') return [{ x: o.x, y: o.y, w: o.w, h: o.h, fill: o.fill, text: false, solid: true }];
     if (o.kind !== 'text' || isFromPdfPristine(o) || (!o.fromPdf && !o.text?.trim()) ||
         o.coverX == null || o.coverY == null || o.coverW == null || o.coverH == null) return [];
-    return [{ x: o.coverX, y: o.coverY, w: o.coverW, h: o.coverH, fill: o.coverFill, text: true }];
+    return [{ x: o.coverX, y: o.coverY, w: o.coverW, h: o.coverH, fill: o.coverFill, text: true, solid: o.solidCover }];
   });
 }
 
@@ -1456,7 +1453,7 @@ export async function buildFinalPdf(
         // Apaga na mesma origem e escala da prévia, antes de embutir o fundo.
         const masks = areas.flatMap(area => {
           const fill = area.fill || '#ffffff';
-          const parts = area.text ? textCoverParts(ctx, area, fill) : [area];
+          const parts = area.text && !area.solid ? textCoverParts(ctx, area, fill) : [area];
           return parts.map(part => ({ ...part, fill }));
         });
         for (const mask of masks) {
