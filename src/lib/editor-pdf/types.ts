@@ -59,6 +59,8 @@ export interface PageOverlay {
   coverY?: number;
   coverW?: number;
   coverH?: number;
+  /** Partes da região original que podem ser limpas sem apagar traços. */
+  textCovers?: Pick<PageOverlay, 'x' | 'y' | 'w' | 'h'>[];
   /** Cor amostrada do fundo do PDF para cobrir o glyph (evita mancha branca). */
   coverFill?: string;
 }

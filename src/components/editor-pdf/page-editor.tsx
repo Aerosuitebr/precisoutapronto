@@ -634,7 +634,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
         color: '#0f172a',
         align: 'left',
         bold: false,
-        coverBackground: true
+        coverBackground: false
       };
       pushHistory();
       setDraft((prev) => ({ ...prev, overlays: [...prev.overlays, overlay] }));
@@ -1200,7 +1200,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
 
               {draft.overlays.map((overlay) => {
                 if (
-                  isFromPdfPristine(overlay) ||
+                  (isFromPdfPristine(overlay) && editingId !== overlay.id) ||
                   (!overlay.fromPdf && !overlay.text?.trim() && editingId !== overlay.id) ||
                   overlay.coverX == null ||
                   overlay.coverY == null ||
@@ -1209,20 +1209,23 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                 ) {
                   return null;
                 }
-                return (
+                const parts = overlay.textCovers ?? [{
+                  x: overlay.coverX, y: overlay.coverY, w: overlay.coverW, h: overlay.coverH
+                }];
+                return parts.map((part, index) => (
                   <div
-                    key={`cover-${overlay.id}`}
+                    key={`cover-${overlay.id}-${index}`}
                     aria-hidden
                     className="pointer-events-none absolute z-[5]"
                     style={{
-                      left: `${overlay.coverX}%`,
-                      top: `${overlay.coverY}%`,
-                      width: `${overlay.coverW}%`,
-                      height: `${overlay.coverH}%`,
+                      left: `${part.x}%`,
+                      top: `${part.y}%`,
+                      width: `${part.w}%`,
+                      height: `${part.h}%`,
                       backgroundColor: overlay.coverFill || '#ffffff'
                     }}
                   />
-                );
+                ));
               })}
 
               {draft.overlays.map((overlay) => {
@@ -1294,18 +1297,10 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                       'absolute box-border bg-transparent',
                       tool === 'raster-text' && 'pointer-events-none',
                       overlay.kind === 'text'
-                        ? isEditing
-                          ? 'z-40'
-                          : isSelected
-                            ? 'z-30'
-                            : 'z-20'
-                        : overlay.kind === 'image' || overlay.kind === 'line'
-                        ? isSelected
-                          ? 'z-[19]'
-                          : 'z-[18]'
-                        : isSelected || isEditing
-                          ? 'z-20'
-                          : 'z-10',
+                        ? isEditing ? 'z-[13]' : isSelected ? 'z-[12]' : 'z-[11]'
+                        : pristine && !isSelected
+                          ? 'z-10'
+                          : isSelected ? 'z-30' : 'z-20',
                       overlay.kind === 'text' && !isEditing && 'cursor-text hover:ring-1 hover:ring-sky-400/70',
                       overlay.kind === 'line' &&
                         tool === 'select' &&
@@ -1317,7 +1312,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                         tool === 'select' &&
                         'cursor-move hover:ring-1 hover:ring-sky-400/70',
                       (isSelected || isEditing) && 'ring-2 ring-sky-500',
-                      isEditing && 'z-40 shadow-md',
+                      isEditing && 'shadow-sm',
                       changed && 'ring-emerald-400',
                       !pristine && overlay.kind === 'erase' && 'bg-white',
                       !pristine && overlay.kind === 'rect' && 'border border-sky-700/40',
@@ -1401,9 +1396,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                             lineHeight: `${Math.ceil(typePx * 1.15)}px`,
                             caretColor: overlay.color || '#0f172a',
                             ...position,
-                            backgroundColor: overlay.coverBackground || overlay.fromPdf
-                              ? overlay.coverFill || '#ffffff'
-                              : 'transparent'
+                            backgroundColor: 'transparent'
                           }}
                           aria-label="Editar texto"
                         />
@@ -1421,9 +1414,7 @@ export function PageEditor({ page, source, onSave, onClose }: PageEditorProps) {
                             textAlign: overlay.align || 'left',
                             lineHeight: `${Math.ceil(typePx * 1.1)}px`,
                             ...position,
-                            backgroundColor: overlay.coverBackground || overlay.fromPdf
-                              ? overlay.coverFill || '#ffffff'
-                              : 'transparent'
+                            backgroundColor: 'transparent'
                           }}
                         >
                           {overlay.text}

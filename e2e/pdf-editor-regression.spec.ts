@@ -299,6 +299,46 @@ test(`long footer can be edited and downloaded (fonts available: ${fontsAvailabl
 });
 }
 
+test('changing a digit preserves the blue rule inside its text box', async ({ page }) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([400, 300]);
+  const blue = rgb(0, 0.4, 1);
+  sheet.drawText('3', { x: 180, y: 150, size: 32, color: blue });
+  sheet.drawLine({ start: { x: 70, y: 143 }, end: { x: 320, y: 143 }, thickness: 2, color: blue });
+  await page.route('**/@fontsource/**', route => route.abort());
+  await page.goto('/ferramentas/editor-pdf');
+  const upload = page.locator('input[type=file]').first();
+  const open = page.getByRole('button', { name: 'Editar conteúdo da página' });
+  await upload.setInputFiles({ name: 'line.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save()) });
+  await open.click();
+  const board = page.getByRole('application', { name: 'Área de edição da página' });
+  await board.getByLabel('3', { exact: true }).click();
+  const field = page.getByRole('textbox', { name: 'Editar texto', exact: true });
+  await field.fill('7');
+  await expect(field).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await field.press('Escape');
+  await page.getByRole('button', { name: 'Salvar página' }).click();
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Baixar PDF final' }).click();
+  const buffer = await readFile((await (await pending).path())!);
+  await page.reload();
+  await upload.setInputFiles({ name: 'changed.pdf', mimeType: 'application/pdf', buffer });
+  await open.click();
+  await expect(board.getByLabel('7', { exact: true })).toBeVisible();
+  const gaps = await board.locator('img').first().evaluate((img: HTMLImageElement) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 600;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0, 800, 600);
+    const row = ctx.getImageData(160, 314, 460, 1).data;
+    let missing = 0;
+    for (let i = 0; i < row.length; i += 4) if (row[i + 2] - row[i] < 120) missing++;
+    return missing;
+  });
+  expect(gaps).toBe(0);
+});
+
 test('export removes the previous date on a page with a shifted crop box', async ({ page }) => {
   const doc = await PDFDocument.create();
   const sheet = doc.addPage([400, 320]);

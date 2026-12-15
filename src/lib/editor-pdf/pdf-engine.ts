@@ -78,11 +78,54 @@ function loadImageElement(url: string) {
   });
 }
 
+type CoverBox = Pick<PageOverlay, 'x' | 'y' | 'w' | 'h'>;
+
+// Mantém linhas que atravessam a seleção e continuam fora dela, inclusive em scans.
+// A borda externa evita confundir o traço de um algarismo com uma linha de tabela.
+function textCoverParts(ctx: CanvasRenderingContext2D, box: CoverBox, fill: string): CoverBox[] {
+  const { width, height } = ctx.canvas;
+  const x = Math.floor(box.x * width / 100);
+  const y = Math.floor(box.y * height / 100);
+  const w = Math.min(width - x, Math.ceil((box.x + box.w) * width / 100) - x);
+  const h = Math.min(height - y, Math.ceil((box.y + box.h) * height / 100) - y);
+  if (w < 1 || h < 1) return [];
+  const pad = Math.max(2, Math.round(h * 0.18));
+  const stride = w + pad * 2;
+  const pixels = ctx.getImageData(x - pad, y - pad, stride, h + pad * 2).data;
+  const bg = hexToRgb(fill);
+  function ink(col: number, row: number) {
+    const i = ((row + pad) * stride + col + pad) * 4;
+    return pixels[i + 3] && Math.max(Math.abs(pixels[i] - bg.r * 255),
+      Math.abs(pixels[i + 1] - bg.g * 255), Math.abs(pixels[i + 2] - bg.b * 255)) > 16;
+  }
+  function spans(length: number, cross: number, horizontal: boolean) {
+    const result: [number, number][] = [];
+    let start = 0;
+    for (let i = 0; i < length; i++) {
+      const at = (j: number) => horizontal ? ink(j, i) : ink(i, j);
+      if (!at(-pad) && !at(cross + pad - 1)) continue;
+      let count = 0;
+      for (let j = 0; j < cross; j++) if (at(j)) count++;
+      if (count < cross * 0.9) continue;
+      if (i > start) result.push([start, i]);
+      start = i + 1;
+    }
+    if (start < length) result.push([start, length]);
+    return result;
+  }
+  const rows = spans(h, w, true);
+  const columns = spans(w, h, false);
+  return rows.flatMap(([top, bottom]) => columns.map(([left, right]) => ({
+    x: (x + left) * 100 / width, y: (y + top) * 100 / height,
+    w: (right - left) * 100 / width, h: (bottom - top) * 100 / height
+  })));
+}
+
 export function sampleRasterTextStyle(
   image: HTMLImageElement,
   region: Pick<PageOverlay, 'x' | 'y' | 'w' | 'h'>,
   pageHeight: number
-): Pick<PageOverlay, 'coverFill' | 'color' | 'fontSize' | 'bold' | 'italic' | 'fontId' | 'y' | 'x' | 'baselineOffset' | 'scanBlur'> {
+): Pick<PageOverlay, 'coverFill' | 'color' | 'fontSize' | 'bold' | 'italic' | 'fontId' | 'y' | 'x' | 'baselineOffset' | 'scanBlur' | 'textCovers'> {
   const canvas = document.createElement('canvas');
   canvas.width = image.naturalWidth;
   canvas.height = image.naturalHeight;
@@ -92,6 +135,7 @@ export function sampleRasterTextStyle(
   ctx.drawImage(image, 0, 0);
   const { width, height } = canvas;
   const coverFill = sampleOverlayBackground(ctx, width, height, region);
+  const textCovers = textCoverParts(ctx, region, coverFill);
   const background = hexToRgb(coverFill);
   const left = Math.min(width - 1, Math.floor(region.x * width / 100));
   const top = Math.min(height - 1, Math.floor(region.y * height / 100));
@@ -101,7 +145,7 @@ export function sampleRasterTextStyle(
   const cropHeight = Math.min(height, bottom) - top;
   const pixels = ctx.getImageData(left, top, cropWidth, cropHeight).data;
   const foreground = dominantInk(pixels, background);
-  if (!foreground) return { ...fallback, coverFill };
+  if (!foreground) return { ...fallback, coverFill, textCovers };
   const { color, contrast } = foreground;
   const dr = foreground.r - background.r * 255;
   const dg = foreground.g - background.g * 255;
@@ -125,7 +169,7 @@ export function sampleRasterTextStyle(
 
   // Pontas finas de barras e ruído nas bordas não devem definir a altura da linha.
   const peak = rowInk.reduce((max, count) => Math.max(max, count), 0);
-  if (!peak) return { ...fallback, coverFill, color };
+  if (!peak) return { ...fallback, coverFill, color, textCovers };
   const firstRow = rowInk.findIndex((count) => count >= peak * 0.18);
   let lastRow = cropHeight - 1;
   while (rowInk[lastRow] < peak * 0.18) lastRow -= 1;
@@ -186,7 +230,8 @@ export function sampleRasterTextStyle(
     x: (left + Math.max(0, start)) * 100 / width,
     y: y * 100 / pageHeight,
     baselineOffset: baseline - y,
-    scanBlur: Math.min(1, Math.round(softness * 10) / 10)
+    scanBlur: Math.min(1, Math.round(softness * 10) / 10),
+    textCovers
   };
 }
 
@@ -214,6 +259,7 @@ export async function sampleCoverFillsFromPreview(
       const ink = sampleOverlayTextInk(ctx, canvas.width, canvas.height, overlay, fill);
       return {
         ...overlay,
+        textCovers: textCoverParts(ctx, overlay, fill || '#ffffff'),
         ...(fill ? { coverFill: fill } : {}),
         ...(ink ? { color: ink } : {})
       };
@@ -1064,7 +1110,8 @@ async function drawOverlays(
 ) {
   const { width, height } = page.getSize();
 
-  for (const overlay of overlays) {
+  const ordered = [...overlays.filter(o => o.kind === 'text'), ...overlays.filter(o => o.kind !== 'text')];
+  for (const overlay of ordered) {
     // Mantém o PDF original intacto até o usuário alterar o overlay.
     if (isFromPdfPristine(overlay)) continue;
     if (overlay.kind === 'text' && !overlay.fromPdf && !overlay.text?.trim() && overlay.coverX != null) continue;
@@ -1077,6 +1124,7 @@ async function drawOverlays(
     const opacity = overlay.opacity ?? 1;
 
     if (
+      overlay.kind !== 'text' &&
       overlay.coverX != null &&
       overlay.coverY != null &&
       overlay.coverW != null &&
@@ -1168,19 +1216,6 @@ async function drawOverlays(
       }
 
       if (!overlay.text.trim()) continue;
-
-      // Fundo na posição atual (além do cover original) para casar a tonalidade.
-      if (overlay.coverBackground || overlay.fromPdf) {
-        const fill = hexToRgb(overlay.coverFill || '#ffffff');
-        page.drawRectangle({
-          x,
-          y,
-          width: w,
-          height: h,
-          color: rgb(fill.r, fill.g, fill.b),
-          opacity: 1
-        });
-      }
 
       const option = getFontOptionById(overlay.fontId || 'inter');
       const weightKey = overlay.bold ? '700' : '400';
@@ -1284,10 +1319,10 @@ async function buildFontKit(outDoc: PDFDocument, pages: PageItem[]) {
 
 function replacementAreas(overlays: PageOverlay[]) {
   return overlays.flatMap(o => {
-    if (o.kind === 'erase') return [{ x: o.x, y: o.y, w: o.w, h: o.h, fill: o.fill }];
+    if (o.kind === 'erase') return [{ x: o.x, y: o.y, w: o.w, h: o.h, fill: o.fill, text: false }];
     if (o.kind !== 'text' || isFromPdfPristine(o) || (!o.fromPdf && !o.text?.trim()) ||
         o.coverX == null || o.coverY == null || o.coverW == null || o.coverH == null) return [];
-    return [{ x: o.coverX, y: o.coverY, w: o.coverW, h: o.coverH, fill: o.coverFill }];
+    return [{ x: o.coverX, y: o.coverY, w: o.coverW, h: o.coverH, fill: o.coverFill, text: true }];
   });
 }
 
@@ -1371,12 +1406,15 @@ export async function buildFinalPdf(
         if (!ctx) throw new Error('PDF canvas unavailable');
         await original.render({ canvasContext: ctx, viewport }).promise;
         // Apaga na mesma origem e escala da prévia, antes de embutir o fundo.
-        for (const area of areas) {
-          const left = Math.floor(area.x * canvas.width / 100);
-          const top = Math.floor(area.y * canvas.height / 100);
-          ctx.fillStyle = area.fill || '#ffffff';
-          ctx.fillRect(left, top, Math.ceil((area.x + area.w) * canvas.width / 100) - left,
-            Math.ceil((area.y + area.h) * canvas.height / 100) - top);
+        const masks = areas.flatMap(area => {
+          const fill = area.fill || '#ffffff';
+          const parts = area.text ? textCoverParts(ctx, area, fill) : [area];
+          return parts.map(part => ({ ...part, fill }));
+        });
+        for (const mask of masks) {
+          ctx.fillStyle = mask.fill;
+          ctx.fillRect(Math.round(mask.x * canvas.width / 100), Math.round(mask.y * canvas.height / 100),
+            Math.round(mask.w * canvas.width / 100), Math.round(mask.h * canvas.height / 100));
         }
         const image = await outDoc.embedPng(canvas.toDataURL('image/png'));
         const page = outDoc.addPage([target.width, target.height]);
